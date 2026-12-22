@@ -174,7 +174,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 [target.'cfg(target_os = "linux")'.dependencies]
 # The freedesktop notification service (system_notify.rs), over the session
 # bus; already in the tree through keyring's Secret Service store
-zbus = "5.19.0"
+zbus = "6.7.0"
 # Race the portal's response with importer cancellation, without blocking a
 # bus reader. Already used by zbus (MIT / Apache-2.0).
 async-io = "2.6.0"
@@ -206,7 +206,7 @@ vulpex-brand = { version = "0.1.0", path = "../vulpex-brand" }
 
 [dev-dependencies]
 # Type-check the portal integration and test cancellation races on every host.
-zbus = "5.19.0"
+zbus = "6.7.0"
 async-io = "2.6.0"
 futures-lite = "2.6.1"
 
