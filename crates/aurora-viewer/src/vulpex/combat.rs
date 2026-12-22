@@ -130,6 +130,10 @@ pub(crate) struct Settings {
     pub hp_bar: hp_bar::Style,
     /// Mouselook turn follows the zoom: 0 (off) to 1 (same on-screen speed as unzoomed).
     pub zoom_sensitivity: f32,
+    /// The Alt-camera drags (orbit, zoom, pan) in third person and the
+    /// object view: a speed multiplier of the Second Life viewer's rate,
+    /// separate from Mouse › Sensitivity, which stays for aiming.
+    pub alt_cam_sensitivity: f32,
     /// Holding Shift inverts walk and run while Combat mode is on.
     pub shift_walk: bool,
     /// Name tags stay over the avatars in Combat mouselook (for those who
@@ -222,6 +226,7 @@ impl Default for Settings {
             marker_seconds: 0.25,
             hp_bar: hp_bar::Style::default(),
             zoom_sensitivity: 0.0,
+            alt_cam_sensitivity: 1.0,
             shift_walk: false,
             mouselook_tags: false,
             side_tags: false,

@@ -17,7 +17,8 @@ use std::{
 };
 
 /// The viewer's executable, as the package names it.
-pub(crate) const EXE: &str = if cfg!(windows) { "aurora-viewer.exe" } else { "aurora-viewer" };
+/// The viewer's executable (`vulpex_brand::updates::EXE`, checked by a test).
+pub(crate) const EXE: &str = if cfg!(windows) { "vulpex.exe" } else { "vulpex" };
 /// The helper is a copy of the viewer, run from the transaction folder
 /// ([`Workspace::handoff`]).
 const HELPER: &str = if cfg!(windows) { "helper.exe" } else { "helper" };

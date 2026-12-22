@@ -1,7 +1,7 @@
 //! The Sharing tab of the Combat window: who receives your pings and marker
 //! sets, whom you accept them from, what is on its way and what arrived.
 //! The rules themselves live in `app/bridge.rs`; this page only shows them.
-use crate::ui::combat_cards::{badge, muted};
+use crate::ui::combat_cards::{badge, columns, gap, muted};
 use crate::{
     combat::tactical::{Context, Settings, SharingMode},
     theme::Palette,
@@ -29,22 +29,14 @@ pub(crate) fn show(
         changed |= header(ui, p, cfg, context);
         ui.add_space(10.0);
         ui.add_enabled_ui(cfg.share, |ui| {
-            if ui.available_width() >= crate::ui::combat_cards::TWO_COLUMNS {
-                ui.columns(2, |columns| {
-                    columns[0].vertical(|ui| {
-                        who_card(ui, p, context, goto);
-                        ui.add_space(10.0);
-                        changed |= inbox_card(ui, p, cfg, context);
-                    });
-                    send_card(&mut columns[1], p, cfg, context);
-                });
-            } else {
-                who_card(ui, p, context, goto);
-                ui.add_space(10.0);
-                send_card(ui, p, cfg, context);
-                ui.add_space(10.0);
-                changed |= inbox_card(ui, p, cfg, context);
-            }
+            columns(
+                ui,
+                cfg,
+                |ui, _| who_card(ui, p, context, goto),
+                |ui, cfg| send_card(ui, p, cfg, context),
+            );
+            gap(ui);
+            changed |= inbox_card(ui, p, cfg, context);
         });
     });
     changed

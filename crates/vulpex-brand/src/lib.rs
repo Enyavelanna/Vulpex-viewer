@@ -104,10 +104,23 @@ pub mod links {
     pub const SLMC_RELAY: &str = "https://slmc.krssystems.tech/slmc";
 }
 
-/// Self-update. Off until Vulpex publishes its own signed releases: with
-/// Aurora's feed and key, a Vulpex build would replace itself with Aurora.
+/// Self-update from Vulpex's own signed releases (docs/VULPEX_UPDATES.md).
+/// The feed is a static `releases.json` in the shape of GitHub's release
+/// list, served with the packages from one HTTPS host. With no Vulpex key in
+/// `aurora-updater/src/signature.rs`, no release is ever accepted.
 pub mod updates {
-    pub const ENABLED: bool = false;
+    pub const ENABLED: bool = true;
+    /// The only host a feed, a release page or a package may come from.
+    pub const HOST: &str = "releases.krssystems.xyz";
+    /// The release list.
+    pub const FEED: &str = "https://releases.krssystems.xyz/vulpex/releases.json";
+    /// Where a person reads the releases.
+    pub const PAGE: &str = "https://releases.krssystems.xyz/vulpex/";
+    /// A package is named `<PACKAGE>-<tag>-<system>.<ext>` and holds a folder
+    /// of that name without the extension.
+    pub const PACKAGE: &str = "Vulpex";
+    /// The viewer's executable inside it (`.exe` on Windows).
+    pub const EXE: &str = "vulpex";
 }
 
 /// Crash and bug reports. Aurora files them on its own GitHub through its

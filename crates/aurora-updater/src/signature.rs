@@ -31,8 +31,8 @@ pub type Key = [u8; 32];
 /// (docs/UPDATES.md, "Changing the key").
 pub const RELEASE_KEYS: &[&str] = &[
     // release-keys-begin
-    // UPDATE_SIGNING_KEY_NEXT, 2026-11-23
-    "4eaa4034d0643e00a0d9daeddfb6f1b6f683a509a03c526c3673e71ee5c0034d",
+    // Vulpex update key, 2026-12-09
+    "d3c00a599efda4070e8c41cebf87fced9582f5c18624d3db95bb344435ff35a9",
     // release-keys-end
 ];
 

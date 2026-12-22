@@ -6,7 +6,7 @@
 //! draws every class in its own colour and shape. The rules live in
 //! `combat/sides.rs`; the pings are sent by `app/bridge.rs`.
 use crate::ui::{
-    combat_cards::{TWO_COLUMNS, badge, color_row, confirm, muted, switch_row},
+    combat_cards::{badge, color_row, columns, confirm, gap, muted, switch_row},
     combat_sharing::{tile, title},
 };
 use crate::{
@@ -166,20 +166,22 @@ pub(crate) fn show(
         changed |= header(ui, p, cfg, context);
         ui.add_space(10.0);
         ui.add_enabled_ui(cfg.sides.enabled, |ui| {
-            pings_card(ui, p, cfg, goto);
-            ui.add_space(10.0);
-            changed |= legend(ui, p, cfg);
-            ui.add_space(10.0);
-            if ui.available_width() >= TWO_COLUMNS {
-                ui.columns(2, |columns| {
-                    changed |= groups(&mut columns[0], p, cfg, context);
-                    changed |= residents(&mut columns[1], p, cfg, context, view);
-                });
-            } else {
-                changed |= groups(ui, p, cfg, context);
-                ui.add_space(10.0);
-                changed |= residents(ui, p, cfg, context, view);
-            }
+            // the residents, the longest list, have a column with the short
+            // pings card; the groups go under the colours
+            columns(
+                ui,
+                &mut (&mut *cfg, &mut changed),
+                |ui, (cfg, changed)| {
+                    **changed |= legend(ui, p, cfg);
+                    gap(ui);
+                    **changed |= groups(ui, p, cfg, context);
+                },
+                |ui, (cfg, changed)| {
+                    pings_card(ui, p, cfg, goto);
+                    gap(ui);
+                    **changed |= residents(ui, p, cfg, context, view);
+                },
+            );
         });
     });
     // The first mark turns the sharing of pings on, so that it is shared at once.

@@ -48,7 +48,7 @@ pub(super) fn pings(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut O
     columns(
         ui,
         &mut (s, st, &mut changed, r),
-        |ui, (s, _, changed, _)| {
+        |ui, (s, st, changed, _)| {
             let off = tools_off(s);
             let t = &mut s.maps.tactical;
             let dt = &d.maps.tactical;
@@ -114,34 +114,27 @@ pub(super) fn pings(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut O
                     (t.auto_contact, t.double_tap, t.aim_fade) = (dt.auto_contact, dt.double_tap, dt.aim_fade);
                     **changed = true;
                 }
-                gap(ui);
-                if Card::new("eye-filled", tr!("ping-group-screen"))
-                    .modified((t.offscreen_pings, t.distances, t.label_plate) != (dt.offscreen_pings, dt.distances, dt.label_plate))
-                    .show(ui, p, |ui| {
-                        **changed |= switch_row(
-                            ui,
-                            p,
-                            &mut t.offscreen_pings,
-                            tr!("tactical-offscreen-pings"),
-                            tr!("tactical-offscreen-pings-help"),
-                        );
-                        **changed |= switch_row(ui, p, &mut t.distances, tr!("tactical-distances"), "");
-                        let mut percent = (t.label_plate.clamp(0.0, 1.0) * 100.0).round() as i32;
-                        let readable = (crate::combat::navigation::READABLE_PLATE * 100.0).round() as i64;
-                        let help = tr!("ping-label-plate-help", percent = readable);
-                        if slider_row(ui, tr!("ping-label-plate"), &help, &mut percent, 0..=100, " %") {
-                            t.label_plate = percent as f32 / 100.0;
-                            **changed = true;
-                        }
-                    })
-                {
-                    before_tactical(t, tr!("ping-group-screen"));
-                    (t.offscreen_pings, t.distances, t.label_plate) = (dt.offscreen_pings, dt.distances, dt.label_plate);
-                    **changed = true;
-                }
+            });
+            gap(ui);
+            let remaining = t
+                .session
+                .last_ping
+                .map(|at| (3.0 - at.elapsed().as_secs_f32()).max(0.0))
+                .unwrap_or(0.0);
+            let active = t.session.pings.len();
+            let card = Card::new("history", tr!("ping-group-status"));
+            let card = if active > 0 { card.badge(active.to_string()) } else { card };
+            card.show(ui, p, |ui| {
+                let text = if remaining > 0.0 {
+                    tr!("ping-cooldown-left", seconds = format!("{remaining:.1}"))
+                } else {
+                    tr!("tactical-cooldown").to_owned()
+                };
+                muted(ui, p, &text);
+                crate::combat::ping_ui::active(ui, p, t, &st.tactical_context.identities);
             });
         },
-        |ui, (s, st, changed, r)| {
+        |ui, (s, _, changed, r)| {
             let off = tools_off(s) || !s.maps.tactical.pings_enabled;
             let t = &mut s.maps.tactical;
             let dt = &d.maps.tactical;
@@ -182,24 +175,31 @@ pub(super) fn pings(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut O
                     (t.ping_sound, t.sound_asset, t.sound_volume) = (dt.ping_sound, dt.sound_asset.clone(), dt.sound_volume);
                     **changed = true;
                 }
-            });
-            gap(ui);
-            let remaining = t
-                .session
-                .last_ping
-                .map(|at| (3.0 - at.elapsed().as_secs_f32()).max(0.0))
-                .unwrap_or(0.0);
-            let active = t.session.pings.len();
-            let card = Card::new("history", tr!("ping-group-status"));
-            let card = if active > 0 { card.badge(active.to_string()) } else { card };
-            card.show(ui, p, |ui| {
-                let text = if remaining > 0.0 {
-                    tr!("ping-cooldown-left", seconds = format!("{remaining:.1}"))
-                } else {
-                    tr!("tactical-cooldown").to_owned()
-                };
-                muted(ui, p, &text);
-                crate::combat::ping_ui::active(ui, p, t, &st.tactical_context.identities);
+                gap(ui);
+                if Card::new("eye-filled", tr!("ping-group-screen"))
+                    .modified((t.offscreen_pings, t.distances, t.label_plate) != (dt.offscreen_pings, dt.distances, dt.label_plate))
+                    .show(ui, p, |ui| {
+                        **changed |= switch_row(
+                            ui,
+                            p,
+                            &mut t.offscreen_pings,
+                            tr!("tactical-offscreen-pings"),
+                            tr!("tactical-offscreen-pings-help"),
+                        );
+                        **changed |= switch_row(ui, p, &mut t.distances, tr!("tactical-distances"), "");
+                        let mut percent = (t.label_plate.clamp(0.0, 1.0) * 100.0).round() as i32;
+                        let readable = (crate::combat::navigation::READABLE_PLATE * 100.0).round() as i64;
+                        let help = tr!("ping-label-plate-help", percent = readable);
+                        if slider_row(ui, tr!("ping-label-plate"), &help, &mut percent, 0..=100, " %") {
+                            t.label_plate = percent as f32 / 100.0;
+                            **changed = true;
+                        }
+                    })
+                {
+                    before_tactical(t, tr!("ping-group-screen"));
+                    (t.offscreen_pings, t.distances, t.label_plate) = (dt.offscreen_pings, dt.distances, dt.label_plate);
+                    **changed = true;
+                }
             });
         },
     );

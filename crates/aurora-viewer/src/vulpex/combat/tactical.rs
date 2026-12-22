@@ -702,10 +702,16 @@ pub(crate) struct Settings {
     pub level_band: f32,
     /// The lettered grid and its cell names on the tactical mini-map.
     pub map_grid: bool,
+    /// The colour of the grid's lines, and how opaque they are, 0.05 to 1.
+    pub map_grid_color: [u8; 4],
+    pub map_grid_opacity: f32,
     /// The names and distances beside the contacts on the tactical mini-map.
     pub map_names: bool,
     /// The range rings of the tactical mini-map.
     pub map_rings: bool,
+    /// The colour of the rings, and how opaque they are, 0.05 to 1.
+    pub map_rings_color: [u8; 4],
+    pub map_rings_opacity: f32,
     /// The ↑ ↓ distances to the builds of the other levels.
     pub map_levels: bool,
     /// Hide the contacts that are `hide_height` metres or more above or below
@@ -774,8 +780,12 @@ impl Default for Settings {
             map_view: MapView::default(),
             level_band: super::tactical_map::LEVEL_BAND,
             map_grid: true,
+            map_grid_color: super::tactical_map::OVERLAY_COLOR,
+            map_grid_opacity: super::tactical_map::GRID_OPACITY,
             map_names: true,
             map_rings: true,
+            map_rings_color: super::tactical_map::OVERLAY_COLOR,
+            map_rings_opacity: super::tactical_map::RINGS_OPACITY,
             map_levels: true,
             hide_far_height: false,
             hide_height: super::tactical_map::HIDE_HEIGHT,

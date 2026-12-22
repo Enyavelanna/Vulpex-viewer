@@ -59,27 +59,32 @@ fn radar_contents(ui: &mut egui::Ui, p: &Palette, t: &mut Tactical) -> bool {
 
 /// How the radar is painted: colours, opacity and the overlays.
 fn radar_look(ui: &mut egui::Ui, p: &Palette, t: &mut Tactical) -> bool {
-    use crate::combat::tactical_map::{BACKGROUND_MIN, FILL_OPACITY_MIN};
+    use crate::combat::tactical_map::{BACKGROUND_MIN, FILL_OPACITY_MIN, OVERLAY_OPACITY_MIN};
+    // one overlay: how opaque and in which colour, greyed while it is hidden
+    let overlay = |ui: &mut egui::Ui, on: bool, id: &str, opacity: &mut f32, color: &mut [u8; 4]| {
+        under(ui, on, |ui| {
+            percent_row(ui, tr!("combat-opacity"), "", opacity, OVERLAY_OPACITY_MIN..=1.0)
+                | color_row(ui, p, id, tr!("common-color"), color, false)
+        })
+    };
     switch_row(
         ui,
         p,
         &mut t.map_color_prims,
         tr!("tactical-map-color-prims"),
         tr!("tactical-map-color-prims-help"),
-    ) | slider_row(
+    ) | percent_row(
         ui,
         tr!("tactical-map-background"),
         tr!("tactical-map-background-help"),
         &mut t.map_background,
         BACKGROUND_MIN..=1.0,
-        "",
-    ) | slider_row(
+    ) | percent_row(
         ui,
         tr!("tactical-map-fill-opacity"),
         tr!("tactical-map-fill-opacity-help"),
         &mut t.map_fill_opacity,
         FILL_OPACITY_MIN..=1.0,
-        "",
     ) | switch_row(
         ui,
         p,
@@ -87,7 +92,9 @@ fn radar_look(ui: &mut egui::Ui, p: &Palette, t: &mut Tactical) -> bool {
         tr!("tactical-map-clear-outside"),
         tr!("tactical-map-clear-outside-help"),
     ) | switch_row(ui, p, &mut t.map_grid, tr!("tactical-map-grid"), tr!("tactical-map-grid-help"))
+        | overlay(ui, t.map_grid, "map-grid-color", &mut t.map_grid_opacity, &mut t.map_grid_color)
         | switch_row(ui, p, &mut t.map_rings, tr!("tactical-map-rings"), tr!("tactical-map-rings-help"))
+        | overlay(ui, t.map_rings, "map-rings-color", &mut t.map_rings_opacity, &mut t.map_rings_color)
         | switch_row(ui, p, &mut t.map_names, tr!("tactical-map-names"), tr!("tactical-map-names-help"))
 }
 
@@ -142,14 +149,18 @@ pub(super) fn minimap(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut
             let t = &mut s.maps.tactical;
             let dt = &d.maps.tactical;
             ui.add_enabled_ui(!off, |ui| {
-                if Card::new("palette", tr!("tactical-radar-look-title"))
+                if Card::new("palette-filled", tr!("tactical-radar-look-title"))
                     .modified(
                         t.map_color_prims != dt.map_color_prims
                             || t.map_background != dt.map_background
                             || t.map_fill_opacity != dt.map_fill_opacity
                             || t.map_clear_outside != dt.map_clear_outside
                             || t.map_grid != dt.map_grid
+                            || t.map_grid_color != dt.map_grid_color
+                            || t.map_grid_opacity != dt.map_grid_opacity
                             || t.map_rings != dt.map_rings
+                            || t.map_rings_color != dt.map_rings_color
+                            || t.map_rings_opacity != dt.map_rings_opacity
                             || t.map_names != dt.map_names,
                     )
                     .show(ui, p, |ui| {
@@ -159,7 +170,9 @@ pub(super) fn minimap(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut
                     before_tactical(t, tr!("tactical-radar-look-title"));
                     (t.map_color_prims, t.map_background) = (dt.map_color_prims, dt.map_background);
                     (t.map_fill_opacity, t.map_clear_outside) = (dt.map_fill_opacity, dt.map_clear_outside);
-                    (t.map_grid, t.map_rings, t.map_names) = (dt.map_grid, dt.map_rings, dt.map_names);
+                    (t.map_grid, t.map_grid_color, t.map_grid_opacity) = (dt.map_grid, dt.map_grid_color, dt.map_grid_opacity);
+                    (t.map_rings, t.map_rings_color, t.map_rings_opacity) = (dt.map_rings, dt.map_rings_color, dt.map_rings_opacity);
+                    t.map_names = dt.map_names;
                     **changed = true;
                 }
             });

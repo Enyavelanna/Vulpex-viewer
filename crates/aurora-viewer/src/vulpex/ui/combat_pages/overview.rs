@@ -38,7 +38,8 @@ pub(super) fn overview(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, board: 
     columns(
         ui,
         &mut (s, &mut changed, board),
-        |ui, (s, changed, _)| {
+        // what a fight shows
+        |ui, (s, changed, board)| {
             Card::new("bolt-filled", tr!("combat-page-feedback")).show(ui, p, |ui| {
                 **changed |= switch_row(ui, p, &mut s.combat.journal, tr!("combat-journal"), "");
                 **changed |= switch_row(ui, p, &mut s.combat.feed, tr!("combat-feed"), "");
@@ -54,58 +55,9 @@ pub(super) fn overview(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, board: 
                 **changed |= switch_row(ui, p, &mut s.combat.hp_bar.enabled, tr!("combat-hp"), "");
             });
             gap(ui);
-            Card::new("star-filled", tr!("combat-page-rewards")).show(ui, p, |ui| {
-                **changed |= switch_row(ui, p, &mut s.combat.voices, tr!("combat-voices"), "");
-                **changed |= switch_row(ui, p, &mut s.combat.medals, tr!("combat-medals"), "");
-            });
-        },
-        |ui, (s, changed, board)| {
-            let off = tools_off(s);
-            Card::new("map", tr!("combat-overview-tactical")).show(ui, p, |ui| {
-                **changed |= switch_row(
-                    ui,
-                    p,
-                    &mut s.maps.tactical.tools_enabled,
-                    tr!("tactical-tools"),
-                    tr!("tactical-tools-note"),
-                );
-                ui.add_enabled_ui(!off, |ui| {
-                    **changed |= switch_row(ui, p, &mut s.maps.tactical.enabled, tr!("tactical-markers"), "");
-                    **changed |= switch_row(ui, p, &mut s.maps.tactical.pings_enabled, tr!("tactical-pings"), "");
-                });
-            });
-            gap(ui);
-            let c = &mut s.combat;
-            if Card::new("shift-walk", tr!("combat-shift-walk"))
-                .help(tr!("combat-shift-walk-help"))
-                .modified(c.shift_walk != d.combat.shift_walk)
-                .show(ui, p, |ui| {
-                    **changed |= switch_row(ui, p, &mut c.shift_walk, tr!("combat-shift-walk"), "");
-                })
-            {
-                before_combat(&mut s.maps.tactical, c, tr!("combat-shift-walk"));
-                c.shift_walk = d.combat.shift_walk;
-                **changed = true;
-            }
-            gap(ui);
-            let c = &mut s.combat;
-            if Card::new("name-tags", tr!("combat-name-tags"))
-                .help(tr!("combat-name-tags-help"))
-                .modified(c.mouselook_tags != d.combat.mouselook_tags || c.side_tags != d.combat.side_tags)
-                .show(ui, p, |ui| {
-                    **changed |= switch_row(ui, p, &mut c.mouselook_tags, tr!("combat-mouselook-tags"), "");
-                    **changed |= switch_row(ui, p, &mut c.side_tags, tr!("combat-side-tags"), "");
-                })
-            {
-                before_combat(&mut s.maps.tactical, c, tr!("combat-name-tags"));
-                c.mouselook_tags = d.combat.mouselook_tags;
-                c.side_tags = d.combat.side_tags;
-                **changed = true;
-            }
-            gap(ui);
             // the session scoreboard: its switch and the key that shows it
             let modified = s.combat.scoreboard != d.combat.scoreboard || s.combat.scoreboard_bind != d.combat.scoreboard_bind;
-            if Card::new("list-details", tr!("combat-scoreboard"))
+            if Card::new("list-details-filled", tr!("combat-scoreboard"))
                 .help(tr!("combat-scoreboard-help"))
                 .modified(modified)
                 .show(ui, p, |ui| {
@@ -136,6 +88,56 @@ pub(super) fn overview(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, board: 
                 **changed = true;
             }
             gap(ui);
+            Card::new("star-filled", tr!("combat-page-rewards")).show(ui, p, |ui| {
+                **changed |= switch_row(ui, p, &mut s.combat.voices, tr!("combat-voices"), "");
+                **changed |= switch_row(ui, p, &mut s.combat.medals, tr!("combat-medals"), "");
+            });
+        },
+        // the mini-map, then how the avatar and the camera handle
+        |ui, (s, changed, _)| {
+            let off = tools_off(s);
+            Card::new("map", tr!("combat-overview-tactical")).show(ui, p, |ui| {
+                **changed |= switch_row(
+                    ui,
+                    p,
+                    &mut s.maps.tactical.tools_enabled,
+                    tr!("tactical-tools"),
+                    tr!("tactical-tools-note"),
+                );
+                ui.add_enabled_ui(!off, |ui| {
+                    **changed |= switch_row(ui, p, &mut s.maps.tactical.enabled, tr!("tactical-markers"), "");
+                    **changed |= switch_row(ui, p, &mut s.maps.tactical.pings_enabled, tr!("tactical-pings"), "");
+                });
+            });
+            gap(ui);
+            let c = &mut s.combat;
+            if Card::new("tag-filled", tr!("combat-name-tags"))
+                .help(tr!("combat-name-tags-help"))
+                .modified(c.mouselook_tags != d.combat.mouselook_tags || c.side_tags != d.combat.side_tags)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.mouselook_tags, tr!("combat-mouselook-tags"), "");
+                    **changed |= switch_row(ui, p, &mut c.side_tags, tr!("combat-side-tags"), "");
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-name-tags"));
+                c.mouselook_tags = d.combat.mouselook_tags;
+                c.side_tags = d.combat.side_tags;
+                **changed = true;
+            }
+            gap(ui);
+            let c = &mut s.combat;
+            if Card::new("walk", tr!("combat-shift-walk"))
+                .help(tr!("combat-shift-walk-help"))
+                .modified(c.shift_walk != d.combat.shift_walk)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.shift_walk, tr!("combat-shift-walk"), "");
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-shift-walk"));
+                c.shift_walk = d.combat.shift_walk;
+                **changed = true;
+            }
+            gap(ui);
             // how mouselook handles while zoomed: with the main switches, not
             // among the feedback of a kill
             let c = &mut s.combat;
@@ -148,6 +150,30 @@ pub(super) fn overview(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, board: 
             {
                 before_combat(&mut s.maps.tactical, c, tr!("combat-zoom-sensitivity"));
                 c.zoom_sensitivity = d.combat.zoom_sensitivity;
+                **changed = true;
+            }
+            gap(ui);
+            // the Alt-camera drags, for those who orbit around a fight: their
+            // own speed, not the aiming mouse's sensitivity (the low
+            // Mouse › Sensitivity of combat had slowed the Alt-camera
+            // since 0.1.6)
+            let c = &mut s.combat;
+            if Card::new("camera-filled", tr!("combat-alt-cam-sensitivity"))
+                .help(tr!("combat-alt-cam-sensitivity-help"))
+                .modified(c.alt_cam_sensitivity != d.combat.alt_cam_sensitivity)
+                .show(ui, p, |ui| {
+                    **changed |= slider_row(
+                        ui,
+                        tr!("combat-alt-cam-sensitivity-slider"),
+                        "",
+                        &mut c.alt_cam_sensitivity,
+                        0.1..=5.0,
+                        "×",
+                    );
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-alt-cam-sensitivity"));
+                c.alt_cam_sensitivity = d.combat.alt_cam_sensitivity;
                 **changed = true;
             }
         },

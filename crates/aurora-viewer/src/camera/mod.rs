@@ -2320,13 +2320,13 @@ impl Camera {
     /// mouse counts (y down). `width` is the window's width in UI points
     /// ([`drag_width`]): a drag across it turns 360° at a `sensitivity` of 1.
     ///
-    /// Firestorm leaves MouseSensitivity to mouselook (and
-    /// Alchemy's code was checked: the same); Aurora's
-    /// Mouse › Sensitivity scales every mouse camera motion, this drag (Alt,
-    /// object view, steering on our avatar) as the right drag and mouselook,
-    /// so one setting answers "the mouse moves the view too fast or too
-    /// slowly" (issues #4843, #5096). At its default (1) the drag is
-    /// LLToolCamera's. The slop is measured before it, as in LLToolCamera.
+    /// The `sensitivity` is the Combat tab's Alt-camera speed (Vulpex), not
+    /// Mouse › Sensitivity: Firestorm leaves MouseSensitivity to mouselook
+    /// (and Alchemy's code was checked: the same), and that setting is tuned
+    /// for aiming — v0.1.6-alpha had Aurora's scaling of this drag by it
+    /// (#6181), five times slower at a combat 0.2. Its default (1) is
+    /// Aurora's default Mouse › Sensitivity: LLToolCamera's rate. The slop
+    /// is measured before it, as in LLToolCamera.
     pub fn drag(&mut self, mode: ToolMode, dx: f32, dy: f32, width: f32, sensitivity: f32, agent: &mut AgentState) {
         let Some(t) = &mut self.tool else {
             return;

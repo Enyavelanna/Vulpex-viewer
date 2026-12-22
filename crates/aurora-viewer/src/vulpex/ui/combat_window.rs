@@ -114,7 +114,7 @@ impl CombatWindow {
                             ("flag-filled", tr!("combat-page-pings-markers")),
                             ("heart-handshake", tr!("combat-page-sides")),
                             ("share", tr!("combat-page-sharing")),
-                            ("trophy-filled", tr!("combat-page-awards")),
+                            ("award-filled", tr!("combat-page-awards")),
                         ]
                         .into_iter()
                         .enumerate()
@@ -145,7 +145,7 @@ impl CombatWindow {
                                 use crate::ui::combat_award_notecard::Mode;
                                 let size = egui::vec2(0.0, 30.0);
                                 for (mode, icon, label) in [
-                                    (Mode::Export, "notes", tr!("combat-award-export-button")),
+                                    (Mode::Export, "file-export", tr!("combat-award-export-button")),
                                     (Mode::Load, "file-import", tr!("combat-award-load-button")),
                                 ] {
                                     if widgets::action_button(ui, p, icon, label, widgets::ActionKind::Flat, size).clicked() {

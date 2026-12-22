@@ -1,4 +1,4 @@
-//! The HUD page: kill feed, health bar, kill marker, sounds, journal and awards.
+//! The HUD page: health bar, kill feed, kill marker, sounds and log; and the Awards page.
 use super::*;
 
 pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, r: &mut OptionsResult) -> bool {
@@ -6,78 +6,13 @@ pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Set
     columns(
         ui,
         &mut (s, &mut changed, r),
+        // the health bar is as long as the cards of a kill and the log together
         |ui, (s, changed, r)| {
-            let c = &mut s.combat;
-            let dc = &d.combat;
-            if Card::new("history", tr!("combat-journal-title"))
-                .modified(c.journal != dc.journal)
-                .show(ui, p, |ui| {
-                    **changed |= switch_row(ui, p, &mut c.journal, tr!("combat-journal"), "");
-                })
-            {
-                before_combat(&mut s.maps.tactical, c, tr!("combat-journal-title"));
-                c.journal = dc.journal;
-                **changed = true;
-            }
-            gap(ui);
-            let marker = (c.killmarker, c.marker_size, c.marker_seconds, c.marker_opacity, c.marker_color);
-            let marker_default = (dc.killmarker, dc.marker_size, dc.marker_seconds, dc.marker_opacity, dc.marker_color);
-            if Card::new("plus", tr!("combat-killmarker"))
-                .modified(marker != marker_default)
-                .show(ui, p, |ui| {
-                    **changed |= switch_row(ui, p, &mut c.killmarker, tr!("combat-killmarker-switch"), "");
-                    let on = c.killmarker;
-                    **changed |= under(ui, on, |ui| {
-                        let mut any = slider_row(ui, tr!("combat-size"), "", &mut c.marker_size, 4.0..=80.0, "");
-                        any |= slider_row(ui, tr!("combat-duration"), "", &mut c.marker_seconds, 0.05..=2.0, " s");
-                        any |= percent_row(ui, tr!("combat-opacity"), "", &mut c.marker_opacity, 0.0..=1.0);
-                        any | color_row(ui, p, "hitmarker-color", tr!("common-color"), &mut c.marker_color, true)
-                    });
-                })
-            {
-                before_combat(&mut s.maps.tactical, c, tr!("combat-killmarker"));
-                (c.killmarker, c.marker_size, c.marker_seconds, c.marker_opacity, c.marker_color) = marker_default;
-                **changed = true;
-            }
-            gap(ui);
-            if Card::new("crosshair", tr!("combat-kill-confirm"))
-                .modified(c.kill_confirm != dc.kill_confirm)
-                .show(ui, p, |ui| {
-                    **changed |= switch_row(ui, p, &mut c.kill_confirm, tr!("combat-kill-confirm-switch"), "");
-                })
-            {
-                before_combat(&mut s.maps.tactical, c, tr!("combat-kill-confirm"));
-                c.kill_confirm = dc.kill_confirm;
-                **changed = true;
-            }
-            gap(ui);
             **changed |= hp_bar_card(ui, p, s, d, r);
         },
         |ui, (s, changed, r)| {
             let c = &mut s.combat;
             let dc = &d.combat;
-            let sound = (c.kill_sound, c.kill_asset.clone(), c.kill_volume);
-            if Card::new("volume", tr!("combat-kill-sound"))
-                .modified(sound != (dc.kill_sound, dc.kill_asset.clone(), dc.kill_volume))
-                .show(ui, p, |ui| {
-                    **changed |= switch_row(ui, p, &mut c.kill_sound, tr!("combat-kill-sound-switch"), "");
-                    let on = c.kill_sound;
-                    let mut test = None;
-                    **changed |= under(ui, on, |ui| {
-                        let (any, play) = asset_row(ui, p, tr!("combat-asset"), &mut c.kill_asset, tr!("combat-test-sound"));
-                        test = play;
-                        any | percent_row(ui, tr!("combat-volume"), "", &mut c.kill_volume, 0.0..=1.0)
-                    });
-                    if let Some(id) = test {
-                        r.combat_test_sound = Some((id, c.kill_volume));
-                    }
-                })
-            {
-                before_combat(&mut s.maps.tactical, c, tr!("combat-kill-sound"));
-                (c.kill_sound, c.kill_asset, c.kill_volume) = (dc.kill_sound, dc.kill_asset.clone(), dc.kill_volume);
-                **changed = true;
-            }
-            gap(ui);
             let feed = |c: &crate::combat::Settings| {
                 (
                     (c.feed, c.feed_size, c.feed_opacity, c.feed_seconds, c.feed_entries),
@@ -133,6 +68,70 @@ pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Set
                     (dc.feed_position, dc.feed_medals, dc.feed_style, dc.feed_filter);
                 (c.feed_avatars_only, c.feed_always_mine, c.feed_damage, c.feed_snap) =
                     (dc.feed_avatars_only, dc.feed_always_mine, dc.feed_damage, dc.feed_snap);
+                **changed = true;
+            }
+            gap(ui);
+            let marker = (c.killmarker, c.marker_size, c.marker_seconds, c.marker_opacity, c.marker_color);
+            let marker_default = (dc.killmarker, dc.marker_size, dc.marker_seconds, dc.marker_opacity, dc.marker_color);
+            if Card::new("plus", tr!("combat-killmarker"))
+                .modified(marker != marker_default)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.killmarker, tr!("combat-killmarker-switch"), "");
+                    let on = c.killmarker;
+                    **changed |= under(ui, on, |ui| {
+                        let mut any = slider_row(ui, tr!("combat-size"), "", &mut c.marker_size, 4.0..=80.0, "");
+                        any |= slider_row(ui, tr!("combat-duration"), "", &mut c.marker_seconds, 0.05..=2.0, " s");
+                        any |= percent_row(ui, tr!("combat-opacity"), "", &mut c.marker_opacity, 0.0..=1.0);
+                        any | color_row(ui, p, "hitmarker-color", tr!("common-color"), &mut c.marker_color, true)
+                    });
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-killmarker"));
+                (c.killmarker, c.marker_size, c.marker_seconds, c.marker_opacity, c.marker_color) = marker_default;
+                **changed = true;
+            }
+            gap(ui);
+            let sound = (c.kill_sound, c.kill_asset.clone(), c.kill_volume);
+            if Card::new("volume", tr!("combat-kill-sound"))
+                .modified(sound != (dc.kill_sound, dc.kill_asset.clone(), dc.kill_volume))
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.kill_sound, tr!("combat-kill-sound-switch"), "");
+                    let on = c.kill_sound;
+                    let mut test = None;
+                    **changed |= under(ui, on, |ui| {
+                        let (any, play) = asset_row(ui, p, tr!("combat-asset"), &mut c.kill_asset, tr!("combat-test-sound"));
+                        test = play;
+                        any | percent_row(ui, tr!("combat-volume"), "", &mut c.kill_volume, 0.0..=1.0)
+                    });
+                    if let Some(id) = test {
+                        r.combat_test_sound = Some((id, c.kill_volume));
+                    }
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-kill-sound"));
+                (c.kill_sound, c.kill_asset, c.kill_volume) = (dc.kill_sound, dc.kill_asset.clone(), dc.kill_volume);
+                **changed = true;
+            }
+            gap(ui);
+            if Card::new("crosshair", tr!("combat-kill-confirm"))
+                .modified(c.kill_confirm != dc.kill_confirm)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.kill_confirm, tr!("combat-kill-confirm-switch"), "");
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-kill-confirm"));
+                c.kill_confirm = dc.kill_confirm;
+                **changed = true;
+            }
+            gap(ui);
+            if Card::new("history", tr!("combat-journal-title"))
+                .modified(c.journal != dc.journal)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.journal, tr!("combat-journal"), "");
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-journal-title"));
+                c.journal = dc.journal;
                 **changed = true;
             }
         },
@@ -295,41 +294,48 @@ pub(super) fn awards(
 ) -> bool {
     let mut changed = false;
     let d = &defaults.combat;
-    let c = &mut s.combat;
-    if Card::new("star-filled", tr!("combat-rewards"))
-        .modified(c.voices != d.voices || c.medals != d.medals || c.voice_volume != d.voice_volume)
-        .show(ui, p, |ui| {
-            changed |= switch_row(ui, p, &mut c.voices, tr!("combat-voices"), "");
-            let on = c.voices;
-            changed |= under(ui, on, |ui| {
-                percent_row(ui, tr!("combat-volume"), "", &mut c.voice_volume, 0.0..=1.0)
-            });
-            changed |= switch_row(ui, p, &mut c.medals, tr!("combat-medals"), "");
-        })
-    {
-        before_combat(&mut s.maps.tactical, c, tr!("combat-rewards"));
-        (c.voices, c.medals, c.voice_volume) = (d.voices, d.medals, d.voice_volume);
-        changed = true;
-    }
+    columns(
+        ui,
+        &mut (&mut *s, &mut changed),
+        |ui, (s, changed)| {
+            let c = &mut s.combat;
+            if Card::new("star-filled", tr!("combat-rewards"))
+                .modified(c.voices != d.voices || c.medals != d.medals || c.voice_volume != d.voice_volume)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.voices, tr!("combat-voices"), "");
+                    let on = c.voices;
+                    **changed |= under(ui, on, |ui| {
+                        percent_row(ui, tr!("combat-volume"), "", &mut c.voice_volume, 0.0..=1.0)
+                    });
+                    **changed |= switch_row(ui, p, &mut c.medals, tr!("combat-medals"), "");
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-rewards"));
+                (c.voices, c.medals, c.voice_volume) = (d.voices, d.medals, d.voice_volume);
+                **changed = true;
+            }
+        },
+        |ui, (s, changed)| {
+            let c = &mut s.combat;
+            let banner = (c.chips, c.banner_scale, c.banner_seconds, c.banner_top, c.banner_calm);
+            let banner_default = (d.chips, d.banner_scale, d.banner_seconds, d.banner_top, d.banner_calm);
+            if Card::new("eye-filled", tr!("combat-banner-title"))
+                .modified(banner != banner_default)
+                .show(ui, p, |ui| {
+                    **changed |= switch_row(ui, p, &mut c.chips, tr!("combat-banner-chips"), tr!("combat-banner-chips-help"));
+                    **changed |= slider_row(ui, tr!("combat-banner-scale"), "", &mut c.banner_scale, 0.5..=2.0, "");
+                    **changed |= slider_row(ui, tr!("combat-banner-seconds"), "", &mut c.banner_seconds, 1.0..=8.0, " s");
+                    **changed |= slider_row(ui, tr!("combat-banner-top"), "", &mut c.banner_top, 0.0..=400.0, "");
+                    **changed |= switch_row(ui, p, &mut c.banner_calm, tr!("combat-banner-calm"), tr!("combat-banner-calm-help"));
+                })
+            {
+                before_combat(&mut s.maps.tactical, c, tr!("combat-banner-title"));
+                (c.chips, c.banner_scale, c.banner_seconds, c.banner_top, c.banner_calm) = banner_default;
+                **changed = true;
+            }
+        },
+    );
     gap(ui);
     changed |= crate::ui::combat_rewards::show(ui, *p, &mut s.combat, st, r);
-    gap(ui);
-    let c = &mut s.combat;
-    let banner = (c.chips, c.banner_scale, c.banner_seconds, c.banner_top, c.banner_calm);
-    let banner_default = (d.chips, d.banner_scale, d.banner_seconds, d.banner_top, d.banner_calm);
-    if Card::new("eye-filled", tr!("combat-banner-title"))
-        .modified(banner != banner_default)
-        .show(ui, p, |ui| {
-            changed |= switch_row(ui, p, &mut c.chips, tr!("combat-banner-chips"), tr!("combat-banner-chips-help"));
-            changed |= slider_row(ui, tr!("combat-banner-scale"), "", &mut c.banner_scale, 0.5..=2.0, "");
-            changed |= slider_row(ui, tr!("combat-banner-seconds"), "", &mut c.banner_seconds, 1.0..=8.0, " s");
-            changed |= slider_row(ui, tr!("combat-banner-top"), "", &mut c.banner_top, 0.0..=400.0, "");
-            changed |= switch_row(ui, p, &mut c.banner_calm, tr!("combat-banner-calm"), tr!("combat-banner-calm-help"));
-        })
-    {
-        before_combat(&mut s.maps.tactical, c, tr!("combat-banner-title"));
-        (c.chips, c.banner_scale, c.banner_seconds, c.banner_top, c.banner_calm) = banner_default;
-        changed = true;
-    }
     changed
 }

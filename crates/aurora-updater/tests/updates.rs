@@ -152,13 +152,15 @@ fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     }
     writer.finish().expect("ZIP").into_inner()
 }
+/// The folder of the zip the build looks for: the DLSS package or the plain one.
+const ZIP_ROOT: &str = if cfg!(feature = "dlss") { "Vulpex-v0.3.0-windows-x64" } else { "Vulpex-v0.3.0-no-dlss-windows-x64" };
 fn valid_zip() -> Vec<u8> {
     zip(&[
-        ("Aurora-Viewer-v0.3.0-windows-x64/aurora-viewer.exe", b"new viewer"),
-        ("Aurora-Viewer-v0.3.0-windows-x64/assets/character/avatar.llm", b"avatar"),
-        ("Aurora-Viewer-v0.3.0-windows-x64/LICENSE", b"license"),
+        (&format!("{ZIP_ROOT}/vulpex.exe"), b"new viewer"),
+        (&format!("{ZIP_ROOT}/assets/character/avatar.llm"), b"avatar"),
+        (&format!("{ZIP_ROOT}/LICENSE"), b"license"),
         (
-            "Aurora-Viewer-v0.3.0-windows-x64/aurora-install.json",
+            &format!("{ZIP_ROOT}/aurora-install.json"),
             br#"{"schema":1,"version":"0.3.0"}"#,
         ),
     ])
@@ -237,13 +239,13 @@ fn tar_gz(members: &[Member]) -> Vec<u8> {
 
 fn valid_tar_gz() -> Vec<u8> {
     tar_gz(&[
-        Member::dir("Aurora-Viewer-v0.3.0-linux-x64/"),
-        Member::file("Aurora-Viewer-v0.3.0-linux-x64/aurora-viewer", b"new viewer", 0o755),
-        Member::dir("Aurora-Viewer-v0.3.0-linux-x64/assets/"),
-        Member::file("Aurora-Viewer-v0.3.0-linux-x64/assets/character/avatar.llm", b"avatar", 0o644),
-        Member::file("Aurora-Viewer-v0.3.0-linux-x64/LICENSE", b"license", 0o644),
+        Member::dir("Vulpex-v0.3.0-linux-x64/"),
+        Member::file("Vulpex-v0.3.0-linux-x64/vulpex", b"new viewer", 0o755),
+        Member::dir("Vulpex-v0.3.0-linux-x64/assets/"),
+        Member::file("Vulpex-v0.3.0-linux-x64/assets/character/avatar.llm", b"avatar", 0o644),
+        Member::file("Vulpex-v0.3.0-linux-x64/LICENSE", b"license", 0o644),
         Member::file(
-            "Aurora-Viewer-v0.3.0-linux-x64/aurora-install.json",
+            "Vulpex-v0.3.0-linux-x64/aurora-install.json",
             br#"{"schema":1,"version":"0.3.0"}"#,
             0o644,
         ),
@@ -292,13 +294,13 @@ fn verifies_and_extracts_real_download() {
         |_| {},
     ))
     .expect("verified download");
-    assert_eq!(fs::read(root.join("aurora-viewer.exe")).expect("viewer"), b"new viewer");
+    assert_eq!(fs::read(root.join("vulpex.exe")).expect("viewer"), b"new viewer");
 }
 
 #[test]
 fn verifies_and_extracts_a_linux_tarball() {
     let bytes = valid_tar_gz();
-    let name = "Aurora-Viewer-v0.3.0-linux-x64.tar.gz";
+    let name = "Vulpex-v0.3.0-linux-x64.tar.gz";
     let server = Server::new(HashMap::from([("/package.tar.gz".into(), bytes.clone())]));
     let temp = Temp::new();
     let root = run(package::download(
@@ -309,7 +311,7 @@ fn verifies_and_extracts_a_linux_tarball() {
         |_| {},
     ))
     .expect("verified download");
-    assert_eq!(fs::read(root.join("aurora-viewer")).expect("viewer"), b"new viewer");
+    assert_eq!(fs::read(root.join("vulpex")).expect("viewer"), b"new viewer");
     assert_eq!(fs::read(root.join("assets/character/avatar.llm")).expect("asset"), b"avatar");
 }
 
@@ -356,8 +358,8 @@ fn invalid_zip_paths_and_case_aliases_do_not_escape_staging() {
     for entries in [
         vec![("../escape.txt", b"bad".as_slice())],
         vec![
-            ("Aurora-Viewer-v0.3.0-windows-x64/FILE", b"a".as_slice()),
-            ("Aurora-Viewer-v0.3.0-windows-x64/file", b"b".as_slice()),
+            (&format!("{ZIP_ROOT}/FILE"), b"a".as_slice()),
+            (&format!("{ZIP_ROOT}/file"), b"b".as_slice()),
         ],
     ] {
         let temp = Temp::new();
@@ -371,7 +373,7 @@ fn invalid_zip_paths_and_case_aliases_do_not_escape_staging() {
 
 #[test]
 fn tarballs_with_links_traversal_or_case_aliases_never_escape_staging() {
-    let root = "Aurora-Viewer-v0.3.0-linux-x64";
+    let root = "Vulpex-v0.3.0-linux-x64";
     for members in [
         // a valid entry first: nothing is extracted before the last is known
         vec![
@@ -411,8 +413,8 @@ fn a_linux_tarball_keeps_its_executable_bit_and_never_setuid() {
     fs::write(&archive, valid_tar_gz()).expect("tar.gz file");
     let root = package::extract(&archive, &temp.0.join("prepared"), "v0.3.0", &Cancel::default()).expect("extracted");
     let mode = |path: &str| fs::metadata(root.join(path)).expect("file").permissions().mode() & 0o7777;
-    assert_eq!(fs::read(root.join("aurora-viewer")).expect("viewer"), b"new viewer");
-    assert_eq!(mode("aurora-viewer"), 0o755);
+    assert_eq!(fs::read(root.join("vulpex")).expect("viewer"), b"new viewer");
+    assert_eq!(mode("vulpex"), 0o755);
     assert_eq!(mode("LICENSE"), 0o644);
 }
 
@@ -544,7 +546,7 @@ fn a_folder_without_the_viewer_or_an_update_with_foreign_files_is_refused() {
 
 /// The viewer's executable, as this system's package names it.
 fn exe() -> &'static str {
-    if cfg!(windows) { "aurora-viewer.exe" } else { "aurora-viewer" }
+    if cfg!(windows) { "vulpex.exe" } else { "vulpex" }
 }
 
 #[test]
@@ -853,11 +855,11 @@ fn key(signer: &Ed25519KeyPair) -> signature::Key {
 /// (`feed::signed_name`).
 fn vouching(tag: &str) -> String {
     if cfg!(windows) {
-        format!("Aurora-Viewer-{tag}-windows-x64.zip")
+        format!("Vulpex-{tag}-windows-x64.zip")
     } else if cfg!(target_os = "macos") {
-        format!("Aurora-Viewer-{tag}-macos-arm64.dmg")
+        format!("Vulpex-{tag}-macos-arm64.dmg")
     } else {
-        format!("Aurora-Viewer-{tag}-linux-x64.tar.gz")
+        format!("Vulpex-{tag}-linux-x64.tar.gz")
     }
 }
 

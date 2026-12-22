@@ -9,8 +9,11 @@ use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
 
-pub const RELEASES: &str = "https://api.github.com/repos/Aurora-Viewer/Aurora-Viewer/releases?per_page=100";
-pub const RELEASE_PAGE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/releases";
+pub const RELEASES: &str = vulpex_brand::updates::FEED;
+pub const RELEASE_PAGE: &str = vulpex_brand::updates::PAGE;
+/// The optional packs (media plug-ins, FFmpeg) still come from Aurora's pack
+/// releases: pinned by hash in the viewer, independent of Vulpex's own
+/// updates, which are signed ([`signature`]).
 const DOWNLOADS: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/releases/download";
 pub const POLICY: &str = "aurora-update-policy.json";
 pub const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
@@ -148,7 +151,12 @@ impl Source {
                 url.scheme() == "https"
                     && matches!(
                         url.host_str(),
-                        Some("api.github.com" | "github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+                        Some(
+                            vulpex_brand::updates::HOST
+                                | "github.com"
+                                | "release-assets.githubusercontent.com"
+                                | "objects.githubusercontent.com"
+                        )
                     ),
                 "untrusted update URL"
             );
@@ -404,10 +412,18 @@ pub fn version(value: &str) -> Option<Version> {
 /// viewer still points only to a genuine release).
 fn signed_name(tag: &str) -> Option<String> {
     if cfg!(target_os = "macos") {
-        Some(format!("Aurora-Viewer-{tag}-macos-arm64.dmg"))
+        Some(format!("{}-{tag}-macos-arm64.dmg", vulpex_brand::updates::PACKAGE))
     } else {
         package_name(tag)
     }
+}
+
+/// The Windows package's name without its extension, and the folder its entries
+/// sit under: the DLSS build installs the release's main package, the plain
+/// build the one named `-no-dlss-` (`vulpex-publish.ps1`).
+pub(crate) fn windows_stem(tag: &str) -> String {
+    let variant = if cfg!(feature = "dlss") { "" } else { "no-dlss-" };
+    format!("{}-{tag}-{variant}windows-x64", vulpex_brand::updates::PACKAGE)
 }
 
 /// The package this system installs, as the release names it (`package.ps1`):
@@ -415,9 +431,9 @@ fn signed_name(tag: &str) -> Option<String> {
 /// hand, so a release offers it no package to install.
 fn package_name(tag: &str) -> Option<String> {
     if cfg!(windows) {
-        Some(format!("Aurora-Viewer-{tag}-windows-x64.zip"))
+        Some(format!("{}.zip", windows_stem(tag)))
     } else if cfg!(target_os = "linux") {
-        Some(format!("Aurora-Viewer-{tag}-linux-x64.tar.gz"))
+        Some(format!("{}-{tag}-linux-x64.tar.gz", vulpex_brand::updates::PACKAGE))
     } else {
         None
     }
@@ -546,9 +562,14 @@ mod tests {
     fn the_package_of_this_system_is_the_one_the_release_publishes() {
         let name = package_name("v0.9.0");
         if cfg!(windows) {
-            assert_eq!(name.as_deref(), Some("Aurora-Viewer-v0.9.0-windows-x64.zip"));
+            let expected = if cfg!(feature = "dlss") {
+                "Vulpex-v0.9.0-windows-x64.zip"
+            } else {
+                "Vulpex-v0.9.0-no-dlss-windows-x64.zip"
+            };
+            assert_eq!(name.as_deref(), Some(expected));
         } else if cfg!(target_os = "linux") {
-            assert_eq!(name.as_deref(), Some("Aurora-Viewer-v0.9.0-linux-x64.tar.gz"));
+            assert_eq!(name.as_deref(), Some("Vulpex-v0.9.0-linux-x64.tar.gz"));
         } else {
             // macOS: installed by hand, no package to install
             assert_eq!(name, None);
@@ -560,7 +581,7 @@ mod tests {
         let production = Source::default();
         assert!(
             production
-                .validate_url("https://github.com/Aurora-Viewer/Aurora-Viewer/releases")
+                .validate_url("https://releases.krssystems.xyz/vulpex/")
                 .is_ok()
         );
         for url in [

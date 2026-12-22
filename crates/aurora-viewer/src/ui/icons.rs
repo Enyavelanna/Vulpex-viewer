@@ -281,6 +281,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "accessible",
     "adjustments-horizontal",
     "archive",
+    "award",
     "adjustments",
     "alarm-snooze",
     "alert-triangle",
@@ -1221,6 +1222,33 @@ mod tests {
         for icon in crate::ui::bars::RENDER_TYPE_ICONS {
             assert!(names.contains(&icon), "{icon} is not embedded");
         }
+    }
+
+    #[test]
+    fn combat_award_menu_icons_are_embedded() {
+        assert!(embedded("award-filled"));
+        assert!(embedded("file-export"));
+    }
+
+    /// An unknown name draws nothing, silently: every card of the Combat
+    /// window names an icon that exists.
+    #[test]
+    fn combat_card_icons_are_embedded() {
+        let sources = [
+            include_str!("../vulpex/ui/combat_pages/hud.rs"),
+            include_str!("../vulpex/ui/combat_pages/map.rs"),
+            include_str!("../vulpex/ui/combat_pages/overview.rs"),
+            include_str!("../vulpex/ui/combat_pages/pings.rs"),
+        ];
+        let mut seen = 0;
+        for source in sources {
+            for card in source.split("Card::new(\"").skip(1) {
+                let name = card.split('"').next().unwrap_or_default();
+                assert!(embedded(name), "{name} is not embedded");
+                seen += 1;
+            }
+        }
+        assert!(seen > 10, "the cards were found: {seen}");
     }
 
     #[test]

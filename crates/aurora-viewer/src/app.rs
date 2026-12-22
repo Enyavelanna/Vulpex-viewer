@@ -5988,6 +5988,9 @@ impl App {
             click.motion(dx, dy, self.egui_ctx.pixels_per_point());
         }
         let s = self.settings.mouse_sensitivity;
+        // the Alt-camera drags follow their own Combat speed, not the
+        // aiming mouse's sensitivity
+        let alt = self.settings.combat.alt_cam_sensitivity;
         if self.camera.mouselook() {
             // Alt held: the grab tool has the free cursor, the view stays
             if !self.alt_cursor.free() {
@@ -6006,7 +6009,7 @@ impl App {
             let physical = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
             let width = crate::camera::drag_width(physical, self.egui_ctx.pixels_per_point(), absolute);
             if self.mouse_mode == MouseMode::AvatarKeepOrbit {
-                self.camera.avatar_keep_orbit_drag(dx, dy, width, s, &mut self.world.agent);
+                self.camera.avatar_keep_orbit_drag(dx, dy, width, alt, &mut self.world.agent);
             } else {
                 let mode = match self.mouse_mode {
                     MouseMode::Steer => crate::camera::ToolMode::Zoom,
@@ -6017,7 +6020,7 @@ impl App {
                     },
                     _ => crate::camera::ToolMode::from_mods(ctrl, self.shift),
                 };
-                self.camera.drag(mode, dx, dy, width, s, &mut self.world.agent);
+                self.camera.drag(mode, dx, dy, width, alt, &mut self.world.agent);
             }
         } else if self.right_drag {
             if !self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {

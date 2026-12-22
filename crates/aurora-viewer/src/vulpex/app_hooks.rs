@@ -1292,8 +1292,11 @@ impl App {
             && *input == self.settings.combat.scoreboard_input()
             && !typing
             && !mods.ctrl
-            // Alt gives the mouse back in mouselook, before the key or after
-            && (!mods.alt || self.camera.mouselook())
+            // Alt+Tab is the OS's window switch (Windows, most Linux
+            // desktops): the key under Alt is left to it, everywhere. Tab
+            // alone shows the table in mouselook too, and holding Alt there
+            // still frees the mouse for the table's buttons
+            && !mods.alt
             && !mods.shift
             // (the table itself may be under the mouse, still fading)
             && (!self.ui_takes_pointer() || self.chat_ui.combat.scoreboard_view.active(Instant::now())))

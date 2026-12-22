@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The viewer was built with DLSS: it updates to the release's main package.
+# Without it, it updates to the `-no-dlss-` one, so a tester of the plain build
+# stays on the plain build (scripts/vulpex-publish.ps1 publishes both).
+dlss = []
+
 [dependencies]
 anyhow = "1.0.104"
 aurora-proxy = { version = "0.1.0", path = "../aurora-proxy" }

@@ -83,6 +83,12 @@ pub(crate) const BACKGROUND_OPACITY: f32 = 0.8;
 pub(crate) const BACKGROUND_MIN: f32 = 0.1;
 pub(crate) const FILL_OPACITY: f32 = 0.75;
 pub(crate) const FILL_OPACITY_MIN: f32 = 0.2;
+/// The default colour of the grid and of the range rings (Vulpex's copper),
+/// their default opacities, and the lowest one: their switches hide them.
+pub(crate) const OVERLAY_COLOR: [u8; 4] = [241, 139, 83, 255];
+pub(crate) const GRID_OPACITY: f32 = 0.13;
+pub(crate) const RINGS_OPACITY: f32 = 0.24;
+pub(crate) const OVERLAY_OPACITY_MIN: f32 = 0.05;
 /// Blocks smaller than this on every side are left out: props, not cover.
 const MIN_SIDE: f32 = 1.0;
 /// A build past the band is named by the marker only from this size up.
@@ -106,8 +112,6 @@ use crate::build::edits::{FLAGS_PHANTOM, FLAGS_TEMPORARY_ON_REZ};
 
 // theme-guard: content — the tactical map's own colours, over its own dark ground (Vulpex brand: Graphite, Chalk, Copper, Apricot)
 const GROUND: Color32 = Color32::from_rgb(15, 17, 20);
-const GRID: Color32 = Color32::from_rgba_premultiplied(31, 18, 11, 32);
-const GRID_TEXT: Color32 = Color32::from_rgba_premultiplied(72, 70, 67, 80);
 const LOW_FILL: Color32 = Color32::from_rgb(54, 59, 66);
 const BLOCK_EDGE: Color32 = Color32::from_rgb(201, 195, 188);
 pub(crate) const HOSTILE: Color32 = Color32::from_rgb(255, 90, 90);
@@ -117,7 +121,6 @@ const CHALK: Color32 = Color32::from_rgb(250, 245, 239);
 const PLATE: Color32 = Color32::from_rgba_premultiplied(20, 22, 25, 220);
 const OUTLINE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
 const BEZEL: Color32 = Color32::from_rgba_premultiplied(9, 10, 12, 225);
-const RANGE: Color32 = Color32::from_rgba_premultiplied(60, 35, 21, 60);
 
 /// The width of the compass bezel around the radar disc, in points.
 const BEZEL_W: f32 = 14.0;
@@ -198,6 +201,30 @@ pub(crate) fn background_opacity(cfg: &Settings) -> f32 {
 /// `Settings::map_fill_opacity`, within bounds whatever the file said.
 pub(crate) fn fill_opacity(cfg: &Settings) -> f32 {
     super::bounded(cfg.map_fill_opacity, FILL_OPACITY_MIN, 1.0, FILL_OPACITY)
+}
+
+/// The colours of an overlay of the radar: its lines, at the opacity the
+/// person picked, and its words, `text` times as opaque so that they read
+/// over faint lines.
+fn overlay_colors(color: [u8; 4], opacity: f32, default: f32, text: f32) -> (Color32, Color32) {
+    let opacity = super::bounded(opacity, OVERLAY_OPACITY_MIN, 1.0, default);
+    let solid = Color32::from_rgb(color[0], color[1], color[2]);
+    (faded(solid, opacity), faded(solid, opacity * text))
+}
+
+/// The grid's lines and its cell names, these nearer to chalk.
+fn grid_colors(cfg: &Settings) -> (Color32, Color32) {
+    let [r, g, b, _] = cfg.map_grid_color;
+    let (lines, _) = overlay_colors(cfg.map_grid_color, cfg.map_grid_opacity, GRID_OPACITY, 1.0);
+    let pale = |c: u8, chalk: u8| ((u16::from(c) * 2 + u16::from(chalk) * 3) / 5) as u8;
+    let name = [pale(r, CHALK.r()), pale(g, CHALK.g()), pale(b, CHALK.b()), 255];
+    let (_, names) = overlay_colors(name, cfg.map_grid_opacity, GRID_OPACITY, 2.5);
+    (lines, names)
+}
+
+/// The range rings and their distances.
+fn ring_colors(cfg: &Settings) -> (Color32, Color32) {
+    overlay_colors(cfg.map_rings_color, cfg.map_rings_opacity, RINGS_OPACITY, 3.0)
 }
 
 /// `color` with its opacity scaled by `k`.
@@ -523,10 +550,10 @@ impl Cache {
             }
         }
         if cfg.map_grid {
-            grid(painter, view, rect, world);
+            grid(painter, view, rect, world, grid_colors(cfg));
         }
         if cfg.map_rings {
-            range_rings(painter, view, rect);
+            range_rings(painter, view, rect, ring_colors(cfg));
         }
         prune_danger(&mut cfg.session.danger, now);
         for d in &cfg.session.danger {
@@ -723,11 +750,11 @@ fn screen_dir(view: &View, angle: f32) -> Vec2 {
     if d.length() > 1e-6 { d.normalized() } else { vec2(0.0, -1.0) }
 }
 
-/// The radar's faint copper range rings, at a third and two thirds of the
-/// disc, with their distance, and its crosshair.
-fn range_rings(painter: &egui::Painter, view: &View, rect: Rect) {
+/// The radar's range rings, at a third and two thirds of the disc, with
+/// their distance, and its crosshair, in the colours of `ring_colors`.
+fn range_rings(painter: &egui::Painter, view: &View, rect: Rect, (lines, words): (Color32, Color32)) {
     let (c, radius) = (view.center, radar_radius(rect));
-    let stroke = Stroke::new(1.0, RANGE);
+    let stroke = Stroke::new(1.0, lines);
     painter.line_segment([c - vec2(radius, 0.0), c + vec2(radius, 0.0)], stroke);
     painter.line_segment([c - vec2(0.0, radius), c + vec2(0.0, radius)], stroke);
     let font = FontId::proportional(9.0);
@@ -736,13 +763,7 @@ fn range_rings(painter: &egui::Painter, view: &View, rect: Rect) {
         painter.circle_stroke(c, r, stroke);
         let metres = r / view.ppm.max(1e-3);
         let text = tr!("tactical-map-meters", value = format!("{metres:.0}"));
-        painter.text(
-            c + vec2(3.0, -r - 1.0),
-            Align2::LEFT_BOTTOM,
-            text,
-            font.clone(),
-            COPPER.gamma_multiply(0.7),
-        );
+        painter.text(c + vec2(3.0, -r - 1.0), Align2::LEFT_BOTTOM, text, font.clone(), words);
     }
 }
 
@@ -863,14 +884,14 @@ pub(crate) fn clip_to_disc(points: Vec<Pos2>, c: Pos2, r: f32) -> Vec<Pos2> {
 
 /// The lettered grid of the sim you are on, cut to the disc and laid over the
 /// blocks, and the cell names in the middle of the cells big enough to
-/// hold them (at the default zoom too).
-fn grid(painter: &egui::Painter, view: &View, rect: Rect, world: &World) {
+/// hold them (at the default zoom too), in the colours of `grid_colors`.
+fn grid(painter: &egui::Painter, view: &View, rect: Rect, world: &World, (lines, names): (Color32, Color32)) {
     let px = (CELL as f32) * view.ppm;
     if px < 10.0 {
         return;
     }
     let (disc_c, disc_r) = (view.center, radar_radius(rect));
-    let stroke = Stroke::new(1.0, GRID);
+    let stroke = Stroke::new(1.0, lines);
     let font = FontId::proportional((px * 0.34).clamp(8.0, 11.0));
     let line = |a: Pos2, b: Pos2| {
         if let Some(seg) = clip_segment(disc_c, disc_r, a, b) {
@@ -911,7 +932,7 @@ fn grid(painter: &egui::Painter, view: &View, rect: Rect, world: &World) {
                     continue;
                 }
                 let name = format!("{}{}", column_letters(c), rows - row);
-                painter.text(at, Align2::CENTER_CENTER, name, font.clone(), GRID_TEXT);
+                painter.text(at, Align2::CENTER_CENTER, name, font.clone(), names);
             }
         }
     }
@@ -1324,6 +1345,38 @@ mod tests {
         assert!(hidden_by_height(&cfg, Some(300.0)));
         cfg.hide_height = 0.0;
         assert!(!hidden_by_height(&cfg, Some(10.0)));
+    }
+
+    #[test]
+    fn the_grid_and_the_rings_take_the_picked_colour_and_opacity() {
+        let mut cfg = Settings::default();
+        // untouched, both are the faint copper the radar always had
+        assert_eq!(grid_colors(&cfg).0.a(), 33);
+        assert_eq!(ring_colors(&cfg).0.a(), 61);
+        cfg.map_grid_color = [0, 255, 0, 255];
+        cfg.map_grid_opacity = 1.0;
+        let (lines, names) = grid_colors(&cfg);
+        assert_eq!(lines, Color32::from_rgb(0, 255, 0));
+        assert!(names.g() > names.r() && names.a() == 255, "the names lean to the colour: {names:?}");
+        // the rings are their own
+        assert_eq!(ring_colors(&cfg).0.a(), 61);
+        cfg.map_rings_color = [0, 0, 255, 255];
+        cfg.map_rings_opacity = 0.5;
+        assert_eq!(ring_colors(&cfg).0.to_srgba_unmultiplied(), [0, 0, 255, 128]);
+        assert_eq!(ring_colors(&cfg).1, Color32::from_rgb(0, 0, 255), "the distances stay readable");
+        // whatever the file said
+        cfg.map_grid_opacity = f32::NAN;
+        assert_eq!(grid_colors(&cfg).0.a(), 33);
+        cfg.map_rings_opacity = 0.0;
+        assert_eq!(ring_colors(&cfg).0.a(), 13, "faint, never gone: the switch hides them");
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_overlay_colours_keeps_the_defaults() {
+        let cfg: Settings = serde_json::from_str(r#"{ "map_grid": false }"#).expect("an older file");
+        assert!(!cfg.map_grid);
+        assert_eq!((cfg.map_grid_color, cfg.map_grid_opacity), (OVERLAY_COLOR, GRID_OPACITY));
+        assert_eq!((cfg.map_rings_color, cfg.map_rings_opacity), (OVERLAY_COLOR, RINGS_OPACITY));
     }
 
     #[test]

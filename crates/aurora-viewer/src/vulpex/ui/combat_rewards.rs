@@ -109,7 +109,7 @@ pub(crate) fn show(
                         asset_state(
                             ui,
                             &p,
-                            "volume-filled",
+                            "volume",
                             tr!("combat-reward-sound-ready"),
                             configured(&cfg.announcement_assets[selected.slot()]),
                         );

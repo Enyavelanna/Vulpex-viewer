@@ -409,9 +409,7 @@ fn board_buttons(ui: &mut egui::Ui, p: &Palette, view: &mut super::scoreboard::V
             ui.spacing_mut().item_spacing.x = 6.0;
             if view.edit.is_some() {
                 ui.label(muted(tr!("combat-scoreboard-rename-keys")));
-            } else if !cursor {
-                ui.label(muted(tr!("combat-scoreboard-alt")));
-            } else if view.sure {
+            } else if cursor && view.sure {
                 ui.label(egui::RichText::new(tr!("combat-scoreboard-reset-title")).color(p.ink));
                 if action_button_if(ui, p, "eraser", tr!("combat-scoreboard-reset"), ActionKind::Danger, size, any).clicked() {
                     view.request = Some(Request::Reset);
@@ -420,7 +418,7 @@ fn board_buttons(ui: &mut egui::Ui, p: &Palette, view: &mut super::scoreboard::V
                 if action_button_if(ui, p, "x", tr!("common-cancel"), ActionKind::Flat, size, true).clicked() {
                     view.sure = false;
                 }
-            } else {
+            } else if cursor {
                 for (format, icon, label) in [
                     (Format::Png, "photo-filled", tr!("combat-scoreboard-save-png")),
                     (Format::Csv, "file-export", tr!("combat-scoreboard-save-csv")),
