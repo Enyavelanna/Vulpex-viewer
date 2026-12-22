@@ -1,0 +1,862 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/pipeline.cpp, newview/pipeline.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// GPU-driven draw lists (gpu_cull.rs). The world sphere of every object is
+// computed first (cs_spheres): what an avatar wears follows it, and a rigged
+// mesh is enclosed as its skeleton poses it, without the scene sending new
+// bounds. Every drawable face (one per draw record, table kept up to date by
+// the scene) is then tested against each view of the frame and appended to
+// the bins it belongs to:
+//   0..3    main view: opaque, opaque two-sided, masked, masked two-sided
+//   4..6    shadow cascades, casters drawn depth only (opaque faces)
+//   7..9    water reflection, mirror, reflection probe face
+//   10..12  shadow cascades, casters drawn with the alpha test
+//   13..28  projector shadow maps (up to the configured budget)
+//   29      water exclusion surfaces (no scene colour, shadow or reflection)
+// Bins keep the record order (no atomics on the slots): coplanar faces drawn
+// in the same pass keep the same winner from one frame to the next.
+//   cs_classify: bin mask of each face, face count of each bin per workgroup;
+//   cs_scan:     offset of each workgroup in each bin, bin sizes;
+//   cs_scatter:  indirect draw arguments at their slot, and the occlusion's
+//                phase 1 prepass list (what was visible last frame);
+//   cs_occlude:  after the Hi-Z pyramid, the occlusion test of the main bins
+//                (instance_count 0 when hidden) and the phase 2 prepass list.
+// The prepass lists are depth only: their order does not matter, they are
+// appended with atomics and hold only the draws to make.
+// The tests mirror Scene::build_lists (CPU path) and `gpu_cull::face_bins`.
+// The Hi-Z sphere test (hiz_test.wgsl) is prepended to this module.
+
+const BINS: u32 = 31u;
+const BIN_WATER_EXCLUSION: u32 = 29u;
+const BIN_PROBE_SHADOW: u32 = 30u;
+const MAIN_BINS: u32 = 4u;
+const BIN_SHADOW: u32 = 4u;
+const BIN_REFL_WATER: u32 = 7u;
+const BIN_REFL_MIRROR: u32 = 8u;
+const BIN_PROBE: u32 = 9u;
+const BIN_SHADOW_ALPHA: u32 = 10u;
+const BIN_SPOT: u32 = 13u;
+// argument regions after the bins: occlusion phase 1 and phase 2 prepass
+// lists of each main bin (own counts)
+const REGION_PRE1: u32 = 31u;
+const REGION_PRE2: u32 = 35u;
+
+// counts: bin sizes, then statistics
+const COUNT_VISIBLE: u32 = 31u;
+const COUNT_TRIANGLES: u32 = 32u;
+const COUNT_HIDDEN: u32 = 33u;
+const COUNT_PRE1: u32 = 34u;
+const COUNT_PRE2: u32 = 38u;
+const COUNT_CLAMPED: u32 = 51u;
+// profile (F_SHADOW_STATS): triangles drawn into the probe capture
+const COUNT_PROBE_TRIS: u32 = 52u;
+// profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
+// rigged casters (avatars and rigged meshes), then their triangles
+const COUNT_SHADOW: u32 = 42u;
+const SHADOW_STATS: u32 = 9u;
+
+// planes of a cascade's caster volume (CullFrame.shadow_planes)
+const SHADOW_PLANES: u32 = 12u;
+// texels of a cascade kept between a caster it leaves to the cascade before
+// and the edge of that cascade's square (shadow_cull::MERGE_TEXELS)
+const MERGE_TEXELS: f32 = 2.0;
+
+// CullFace.bits
+const PASS_BITS: u32 = 7u;
+const PASS_HIDDEN: u32 = 0u;
+const PASS_OPAQUE: u32 = 1u;
+const PASS_OPAQUE_2S: u32 = 2u;
+const PASS_MASK_2S: u32 = 4u;
+const PASS_BLEND: u32 = 5u;
+const PASS_WATER_EXCLUSION: u32 = 6u;
+const FACE_FIRST: u32 = 8u;
+
+// CullObject.avatar when this is neither an avatar nor worn.
+const NO_OBJECT: u32 = 0xffffffffu;
+
+// CullObject.flags
+const OBJ_ACTIVE: u32 = 1u;
+const OBJ_AVATAR: u32 = 2u;
+const OBJ_RIGGED: u32 = 4u;
+const OBJ_HUD: u32 = 8u;
+const OBJ_NO_PROBE: u32 = 16u;
+const OBJ_POSED: u32 = 32u;
+const OBJ_FIRST_PERSON_HIDDEN: u32 = 64u;
+const OBJ_HIDDEN: u32 = 128u;
+// physical (moves on its own): not in the rain's shelter map
+const OBJ_PHYSICAL: u32 = 256u;
+// left out of the photo's picture only (snapshot::isolate::View::Unseen):
+// out of the main view, still casting and in the reflections (#2316)
+const OBJ_UNSEEN: u32 = 512u;
+const FACE_FIRST_PERSON_HIDDEN: u32 = 16u;
+
+// a skeleton's own anchor, from the first joint of its palette (common.wgsl)
+const SKELETON_ANCHOR: u32 = 208u;
+// a posed sphere beyond these comes from a palette that is not a pose
+const POSED_RADIUS_MAX: f32 = 64.0;
+const POSED_COORD_MAX: f32 = 1.0e6;
+
+// CullObject.state (avatars)
+const AV_FULL: u32 = 1u;
+const AV_TOO_COMPLEX: u32 = 2u;
+const AV_LOADING: u32 = 4u;
+
+// CullFrame.sizes.w
+const F_SHADOWS: u32 = 1u;
+const F_REFLECTIONS: u32 = 2u;
+const F_WATER: u32 = 4u;
+const F_MIRROR: u32 = 8u;
+const F_PROBE: u32 = 16u;
+const F_OCCLUSION: u32 = 32u;
+const F_SHADOW_STATS: u32 = 64u;
+// every caster drawn with the alpha test (AURORA_SHADOW_LEGACY)
+const F_SHADOW_ALPHA_ALL: u32 = 128u;
+// the shadow map of the probe being captured is drawn this frame
+const F_PROBE_SHADOW: u32 = 256u;
+// one-sided faces cast from their lit side only (shadow_cull::path::SIDES)
+const F_SHADOW_SIDES: u32 = 512u;
+// projector shadow map k is drawn
+const F_SPOT: u32 = 65536u;
+const F_WATER_AIR: u32 = 1024u;
+// blended faces that are not rigged cast too (off: AURORA_BLEND_SHADOWS=0)
+const F_BLEND_CASTS: u32 = 2048u;
+const F_FIRST_PERSON: u32 = 4096u;
+const F_SHOW_SELF: u32 = 8192u;
+// projector map groups.w is the rain's shelter map: what moves is left out
+// of it
+const F_SPOT_SHELTER: u32 = 16384u;
+
+struct CullFace {
+    index_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    object: u32,
+    bits: u32,
+    _p0: u32,
+    _p1: u32,
+    _p2: u32,
+}
+
+struct CullObject {
+    // bounding sphere (avatars: their posed body), in the world or in the
+    // space of `anchor`
+    sphere: vec4<f32>,
+    flags: u32,
+    // avatar whose state applies (itself, or the wearer), or none
+    avatar: u32,
+    state: u32,
+    // worn object placed by the GPU: index + 1 of its anchor matrix in
+    // `palettes` (0: none); a posed object's is its skeleton's
+    anchor: u32,
+    // posed objects: joint boxes of the geometry, skin bindings of the mesh
+    boxes: u32,
+    box_count: u32,
+    binds: u32,
+    // just arrived: how much of it is still to come (EDGE_GONE: none shown)
+    arrive: u32,
+}
+
+// bind-space box of the vertices a mesh joint influences
+struct JointBox {
+    min: vec3<f32>,
+    joint: u32,
+    max: vec3<f32>,
+    _p: u32,
+}
+
+struct SkinBind {
+    inverse_bind: mat4x4<f32>,
+    joint: vec4<u32>,
+}
+
+struct CullFrame {
+    // main view (6th plane accepts all: reverse-Z infinite projection)
+    planes: array<vec4<f32>, 6>,
+    water: array<vec4<f32>, 6>,
+    water_air: array<vec4<f32>, 6>,
+    mirror: array<vec4<f32>, 6>,
+    probe: array<vec4<f32>, 6>,
+    // xyz the probe capture's origin, w how far it draws objects
+    probe_eye: vec4<f32>,
+    // frustums of the projector shadow maps
+    spots: array<vec4<f32>, 96>,
+    cascades: array<mat4x4<f32>, 3>,
+    // shadow map of the probe being captured (F_PROBE_SHADOW)
+    probe_shadow: mat4x4<f32>,
+    // per cascade, SHADOW_PLANES planes (inside: positive) around what can
+    // cast a shadow the main view samples in that cascade
+    // (gpu_cull::caster_planes)
+    shadow_planes: array<vec4<f32>, 36>,
+    // xyz camera, w draw distance
+    eye: vec4<f32>,
+    // x shadow distance, y reflection distance,
+    // z pixel scale (screen height / tan(fov / 2)),
+    // w side of a cascade in texels when a cascade takes its opaque casters
+    // from the map of the cascade before (0: each draws its own)
+    dist: vec4<f32>,
+    // x faces, y objects, z slots per bin, w flags
+    sizes: vec4<u32>,
+    // x classify workgroups, y first-person avatar + 1, z index buffer length,
+    // w the projector map of the rain's shelter (F_SPOT_SHELTER)
+    groups: vec4<u32>,
+    // the fade at the draw distance (edge_fade): x how far inside it an object
+    // starts to go (m; 0: none fades), y how much of one this frame adds or
+    // takes (of EDGE_GONE)
+    edge: vec4<f32>,
+    // Inward normals of the widened camera frustum's side planes.
+    shadow_cone: array<vec4<f32>, 4>,
+    // Minimum receiver distances for cascades 1 and 2 (zero disables
+    // the extra rejection), then their lookup margins in metres.
+    shadow_reach: vec4<f32>,
+}
+
+struct OcclParams {
+    view_proj: mat4x4<f32>,
+    screen: vec2<f32>,
+    levels: u32,
+    count: u32,
+}
+
+@group(0) @binding(0) var<uniform> frame: CullFrame;
+@group(0) @binding(1) var<storage, read> faces: array<CullFace>;
+@group(0) @binding(2) var<storage, read> objects: array<CullObject>;
+// visible last frame, by record (occlusion.rs)
+@group(0) @binding(3) var<storage, read_write> visibility: array<u32>;
+// x: the bins of each face, y: its fade at the draw distance, kept from frame
+// to frame (edge_fade) and read by the fragment shaders (object.wgsl
+// edge_fades)
+@group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
+// per workgroup and bin: face count, then (after cs_scan) offset
+@group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 53>;
+// DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
+@group(0) @binding(7) var<storage, read_write> args: array<u32>;
+@group(0) @binding(8) var<uniform> occl: OcclParams;
+@group(0) @binding(9) var hiz: texture_2d<f32>;
+// joint palettes, with the anchors of what the skeletons wear
+@group(0) @binding(10) var<storage, read> palettes: array<mat4x4<f32>>;
+@group(0) @binding(11) var<storage, read> skin_binds: array<SkinBind>;
+@group(0) @binding(12) var<storage, read> joint_boxes: array<JointBox>;
+// world sphere of each object this frame (cs_spheres)
+@group(0) @binding(13) var<storage, read_write> spheres: array<vec4<f32>>;
+
+// World bounding sphere of an object (kept line for line with
+// CullObject::world_sphere). A worn object's follows its anchor (a rigid
+// matrix: the radius is kept). A posed object's encloses its joint boxes as
+// its skeleton poses them, or is the anchored sphere when that gives
+// nothing sane.
+fn world_sphere(o: CullObject) -> vec4<f32> {
+    if (o.anchor == 0u || o.anchor > arrayLength(&palettes)) {
+        return o.sphere;
+    }
+    let anchor = palettes[o.anchor - 1u];
+    let rest = vec4<f32>((anchor * vec4<f32>(o.sphere.xyz, 1.0)).xyz, o.sphere.w);
+    if ((o.flags & OBJ_POSED) == 0u || o.anchor - 1u < SKELETON_ANCHOR || o.box_count == 0u) {
+        return rest;
+    }
+    let base = o.anchor - 1u - SKELETON_ANCHOR;
+    var lo = vec3<f32>(3.4e38);
+    var hi = vec3<f32>(-3.4e38);
+    var sane = true;
+    for (var k = 0u; k < o.box_count; k++) {
+        if (o.boxes + k >= arrayLength(&joint_boxes)) {
+            return rest;
+        }
+        let b = joint_boxes[o.boxes + k];
+        if (o.binds + b.joint >= arrayLength(&skin_binds)) {
+            return rest;
+        }
+        let bind = skin_binds[o.binds + b.joint];
+        if (base + bind.joint.x >= arrayLength(&palettes)) {
+            return rest;
+        }
+        let m = anchor * palettes[base + bind.joint.x] * bind.inverse_bind;
+        for (var corner = 0u; corner < 8u; corner++) {
+            let local = vec3<f32>(
+                select(b.min.x, b.max.x, (corner & 1u) != 0u),
+                select(b.min.y, b.max.y, (corner & 2u) != 0u),
+                select(b.min.z, b.max.z, (corner & 4u) != 0u),
+            );
+            let p = (m * vec4<f32>(local, 1.0)).xyz;
+            // (a NaN fails the comparison)
+            sane = sane && all(abs(p) < vec3<f32>(POSED_COORD_MAX));
+            lo = min(lo, p);
+            hi = max(hi, p);
+        }
+    }
+    if (!sane) {
+        return rest;
+    }
+    let center = (lo + hi) * 0.5;
+    let radius = max(length((hi - lo) * 0.5), 0.05);
+    if (radius < POSED_RADIUS_MAX && distance(center, rest.xyz) < POSED_RADIUS_MAX) {
+        return vec4<f32>(center, radius);
+    }
+    return rest;
+}
+
+@compute @workgroup_size(64)
+fn cs_spheres(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < frame.sizes.y && i < arrayLength(&spheres)) {
+        spheres[i] = world_sphere(objects[i]);
+    }
+}
+
+fn sphere_in(planes: array<vec4<f32>, 6>, c: vec3<f32>, r: f32) -> bool {
+    var p = planes;
+    for (var k = 0u; k < 6u; k++) {
+        if (dot(p[k].xyz, c) + p[k].w < -r) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Sphere against the frustum of projector shadow map `k`.
+fn spot_in(k: u32, c: vec3<f32>, r: f32) -> bool {
+    for (var j = 0u; j < 6u; j++) {
+        let p = frame.spots[k * 6u + j];
+        if (dot(p.xyz, c) + p.w < -r) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Renderer cascade test: orthographic, radius in clip units.
+fn in_cascade(m: mat4x4<f32>, c: vec3<f32>, r: f32) -> bool {
+    let p = m * vec4<f32>(c, 1.0);
+    let rr = r * length(m[0].xyz);
+    return !(p.x + rr < -1.0 || p.x - rr > 1.0 || p.y + rr < -1.0 || p.y - rr > 1.0 || p.z - rr > 1.0);
+}
+
+// A caster outside one of the cascade's planes casts no shadow that the main
+// view samples in it (gpu_cull::casts_into).
+fn casts_into(k: u32, c: vec3<f32>, r: f32) -> bool {
+    for (var j = 0u; j < SHADOW_PLANES; j++) {
+        let p = frame.shadow_planes[k * SHADOW_PLANES + j];
+        if (dot(p.xyz, c) + p.w < -r) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The caster planes start each slice at the depth of its nearest corner.
+// In the middle of the view a pixel must be farther away to read that map.
+// All possible receivers are within R of the light line through the sphere
+// centre, accounting for the filter and the normal offset. In the plane
+// perpendicular to the light, a receiver is within R of 'closest'. Its
+// distance along the light must make up the rest of the split distance.
+// Test both ends of the infinite line, independent of the depth bias.
+fn misses_receivers(k: u32, c: vec3<f32>, r: f32, depth_only: bool) -> bool {
+    // A coarser map may also read this map's opaque depths (shadow_merge).
+    if (k == 0u || (k == 1u && depth_only && frame.dist.w > 0.0)) {
+        return false;
+    }
+    let radius = r + frame.shadow_reach[k + 1u];
+    let reach = frame.shadow_reach[k - 1u];
+    if (reach <= radius) {
+        return false;
+    }
+    let m = frame.cascades[k];
+    let axis = normalize(vec3<f32>(m[0].z, m[1].z, m[2].z));
+    let v = c - frame.eye.xyz;
+    let closest = v - axis * dot(v, axis);
+    let across = length(closest) + radius;
+    let span2 = reach * reach - across * across;
+    if (span2 <= 0.0) {
+        return false;
+    }
+    let span = sqrt(span2);
+    var before = false;
+    var after = false;
+    for (var j = 0u; j < 4u; j++) {
+        let n = frame.shadow_cone[j].xyz;
+        let slope = dot(n, axis);
+        // Even the edge of the disk at the endpoint is outside a side
+        // plane and moving farther out: that half-cylinder misses the view.
+        if (dot(n, closest) + radius * length(n - axis * slope) < abs(slope) * span) {
+            before = before || slope > 0.0001;
+            after = after || slope < -0.0001;
+        }
+    }
+    return before && after;
+}
+
+// Scale of a cascade: clip units per metre across the light (orthographic:
+// the first row of its matrix is the light's right axis over its half extent).
+fn cascade_scale(m: mat4x4<f32>) -> f32 {
+    return length(vec3<f32>(m[0].x, m[1].x, m[2].x));
+}
+
+// Cascade `k` need not draw the opaque caster: the cascade before holds it,
+// inside its square, and its map fills that part of `k`
+// (shadow_cull::merged_from_finer, kept line for line).
+fn merged_from_finer(k: u32, c: vec3<f32>, r: f32) -> bool {
+    if (frame.dist.w <= 0.0 || k == 0u) {
+        return false;
+    }
+    let fine = frame.cascades[k - 1u];
+    if (!in_cascade(fine, c, r) || !casts_into(k - 1u, c, r)) {
+        return false;
+    }
+    let reach = r + MERGE_TEXELS * (2.0 / (cascade_scale(frame.cascades[k]) * frame.dist.w));
+    let q = fine * vec4<f32>(c, 1.0);
+    let rho = reach * cascade_scale(fine);
+    return abs(q.x) + rho <= 1.0 && abs(q.y) + rho <= 1.0;
+}
+
+var<workgroup> wg_bins: array<atomic<u32>, BINS>;
+// faces seen, their triangles, the probe capture's triangles
+var<workgroup> wg_stats: array<atomic<u32>, 3>;
+var<workgroup> wg_shadow: array<atomic<u32>, SHADOW_STATS>;
+
+// The face's index range fits in the index buffer (frame.groups.z). A face
+// past it is drawn with no index (write_args), counted once per frame in
+// COUNT_CLAMPED (cs_classify) and left out of the triangle statistics.
+fn index_range_fits(f: CullFace) -> bool {
+    let index_limit = frame.groups.z;
+    return f.first_index <= index_limit && f.index_count <= index_limit - f.first_index;
+}
+
+// The fade of an object at the draw distance, a face at a time: how much of
+// it is gone (0 to EDGE_GONE), whether it is on its way in (EDGE_IN) and
+// whether the face is blended (EDGE_BLEND: it thins out, the others are
+// dithered). From `was`, the last frame's (kept line for line with
+// `gpu_cull::edge_fade`). `reach`: how far its sphere's nearest point is. It
+// comes in a little nearer than it goes, so that one at the edge does neither
+// again and again; once it has come or gone nothing of the fade is left.
+const EDGE_GONE: u32 = 0xffffu;
+const EDGE_BLEND: u32 = 0x10000u;
+const EDGE_IN: u32 = 0x20000u;
+// The high bits: the face's object, low bits of its index (`edge_kept`).
+const EDGE_TAG_SHIFT: u32 = 18u;
+const EDGE_TAG_MASK: u32 = 0x3fffu;
+
+// Last frame's fade of face `i`, if it was this object's: a record freed and
+// handed to another face before a cull ran in between (`RecordStore::alloc`
+// takes the last freed first) would else come in or go as the old one did.
+fn edge_kept(kept: u32, object: u32) -> u32 {
+    return select(0u, kept, (kept >> EDGE_TAG_SHIFT) == (object & EDGE_TAG_MASK));
+}
+
+fn edge_fade(was: u32, reach: f32) -> u32 {
+    let out_at = frame.eye.w - frame.edge.x;
+    // nothing known of it (just made, or the fade just turned on): as it
+    // would be by now, without a fade
+    if ((was & (EDGE_GONE | EDGE_IN)) == 0u) {
+        return select(EDGE_GONE, EDGE_IN, reach <= out_at);
+    }
+    let inside = reach <= select(out_at - frame.edge.x, out_at, (was & EDGE_IN) != 0u);
+    let gone = was & EDGE_GONE;
+    let step = u32(frame.edge.y);
+    if (inside) {
+        return (gone - min(gone, step)) | EDGE_IN;
+    }
+    return min(gone + step, EDGE_GONE);
+}
+
+// What `face_mask` found besides the bins.
+var<private> face_edge: u32 = 0u;
+
+// Bins of face `i` this frame (0: not drawn anywhere).
+fn face_mask(i: u32) -> u32 {
+    face_edge = 0u;
+    let f = faces[i];
+    let n = frame.sizes.y;
+    if (f.object >= n) {
+        return 0u;
+    }
+    let o = objects[f.object];
+    if ((o.flags & OBJ_ACTIVE) == 0u || (o.flags & (OBJ_HUD | OBJ_HIDDEN)) != 0u) {
+        return 0u;
+    }
+    let is_avatar = (o.flags & OBJ_AVATAR) != 0u;
+    let own_first_person = (frame.sizes.w & F_FIRST_PERSON) != 0u && frame.groups.y != 0u && o.avatar == frame.groups.y - 1u;
+    if (own_first_person && (frame.sizes.w & F_SHOW_SELF) == 0u) {
+        return 0u;
+    }
+    // avatar limit (impostors are pictured by the CPU), too complex
+    // (silhouette without attachments), still loading (cloud)
+    if (o.avatar != NO_OBJECT) {
+        // Its wearer may be beyond the current object buffer.
+        if (o.avatar >= n) { return 0u; }
+        let st = objects[o.avatar].state;
+        if ((st & AV_FULL) == 0u || ((st & AV_TOO_COMPLEX) != 0u && !is_avatar) || (st & AV_LOADING) != 0u) {
+            return 0u;
+        }
+    }
+    let sphere = spheres[f.object];
+    let c = sphere.xyz;
+    let r = sphere.w;
+    let d = length(c - frame.eye.xyz);
+    // Avatars and what they wear or pose keep their whole shape: they are
+    // not cut by the draw distance, or with their wearer.
+    let world = (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) == 0u && o.avatar >= n;
+    let fp = f.bits & PASS_BITS;
+    if (frame.edge.x > 0.0 && world) {
+        let edge = edge_fade(edge_kept(masks[i].y, f.object), d - r);
+        // (one just arrived comes in as one at the edge does)
+        let arriving = max(edge & EDGE_GONE, min(o.arrive, EDGE_GONE));
+        face_edge = arriving | (edge & EDGE_IN) | select(0u, EDGE_BLEND, fp == PASS_BLEND)
+            | ((f.object & EDGE_TAG_MASK) << EDGE_TAG_SHIFT);
+    }
+    let gone = face_edge & EDGE_GONE;
+    // past the draw distance only what has not faded out yet, and only in
+    // the main view
+    let past = d - r > frame.eye.w && !is_avatar;
+    if (past && (face_edge == 0u || gone == EDGE_GONE)) {
+        return 0u;
+    }
+    let fl = frame.sizes.w;
+    // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
+    let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
+    // what has faded out, or not come in yet, is in no other view either:
+    // no shadow nor reflection of an object one does not see
+    let hidden = past || gone == EDGE_GONE;
+    let shadow_reach = (fl & F_SHADOWS) != 0u && !hidden && d - r < frame.dist.x;
+    let reflect_reach = (fl & F_REFLECTIONS) != 0u && !hidden && d - r < frame.dist.y;
+    // a capture measures from its probe, not from the camera
+    let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
+        && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
+    // the rain's shelter map takes all of its square, however far the
+    // shadows reach (a roof beyond them would leave the floor under it
+    // open to the rain, cut at the seams between a building's meshes)
+    let shelter_map = min(frame.groups.w, 15u);
+    let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
+    if (!viewed && !shadow_reach && !reflect_reach && !captured && !shelters) {
+        return 0u;
+    }
+    // tiny objects far away (small object culling)
+    let large = r * frame.dist.z / max(d, 0.1) >= 1.5 || is_avatar;
+    if (!large && !captured) {
+        return 0u;
+    }
+    let in_view = viewed && large && gone < EDGE_GONE;
+    let casts = shadow_reach && large;
+    let reflects = reflect_reach && large;
+    if (in_view && (f.bits & FACE_FIRST) != 0u) {
+        atomicAdd(&wg_stats[0], 1u);
+    }
+    if (fp == PASS_HIDDEN) {
+        return 0u;
+    }
+    if (fp == PASS_WATER_EXCLUSION) {
+        let allowed = in_view && (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) == 0u && o.avatar >= n;
+        return select(0u, 1u << BIN_WATER_EXCLUSION, allowed);
+    }
+    var m = 0u;
+    let tris = select(0u, f.index_count / 3u, index_range_fits(f));
+    // LLPipeline::renderShadow: blended faces cast too, rigged or not
+    // (renderAlphaObjects), with fs_shadow's alpha rules
+    let rigged = (o.flags & (OBJ_RIGGED | OBJ_AVATAR)) != 0u;
+    let caster = casts && (fp != PASS_BLEND || rigged || (fl & F_BLEND_CASTS) != 0u);
+    if (caster) {
+        // fs_shadow only tests the alpha of masked and blended faces: the
+        // others are drawn without a fragment shader, which culls their
+        // back faces (F_SHADOW_SIDES); a double-sided opaque face casts
+        // from both its sides, through fs_shadow
+        let depth_only = (fp == PASS_OPAQUE || (fp == PASS_OPAQUE_2S && (fl & F_SHADOW_SIDES) == 0u))
+            && (fl & F_SHADOW_ALPHA_ALL) == 0u;
+        let bin = select(BIN_SHADOW_ALPHA, BIN_SHADOW, depth_only);
+        // Every fallback in world_sphere keeps the original radius. A
+        // matching radius on a valid pose simply keeps that caster too.
+        let flags = OBJ_RIGGED | OBJ_POSED;
+        let posed = (o.flags & flags) == flags && r != o.sphere.w;
+        for (var k = 0u; k < 3u; k++) {
+            if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)
+                && !(depth_only && merged_from_finer(k, c, r)) && !(posed && misses_receivers(k, c, r, depth_only))) {
+                m |= 1u << (bin + k);
+                if ((fl & F_SHADOW_STATS) != 0u) {
+                    atomicAdd(&wg_shadow[k], tris);
+                    if (rigged) {
+                        atomicAdd(&wg_shadow[3u + k], 1u);
+                        atomicAdd(&wg_shadow[6u + k], tris);
+                    }
+                }
+            }
+        }
+    }
+    // casters of the shadow map of the probe being captured: what the capture
+    // draws, around the probe and not the camera
+    if (reflects && (fl & F_PROBE_SHADOW) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
+        && (fp != PASS_BLEND || (fl & F_BLEND_CASTS) != 0u)
+        && in_cascade(frame.probe_shadow, c, r)) {
+        m |= 1u << BIN_PROBE_SHADOW;
+    }
+    // casters of the projectors' shadow maps, all drawn with the alpha test
+    // (the shelter map takes blended faces too: a glass roof keeps the rain
+    // off as well as a tiled one)
+    if (caster || shelters) {
+        // the rain's shelter map (projector map groups.w): what stands still
+        // overhead only (an avatar, a rigged mesh, a rolling ball leave no
+        // dry patch)
+        // (an attachment too, rigged or not: horns, hair, a hat; the snow
+        // would settle on it at once, as deep as on the ground)
+        let moves = (o.flags & (OBJ_AVATAR | OBJ_RIGGED | OBJ_PHYSICAL)) != 0u || o.avatar < n;
+        for (var k = 0u; k < 16u; k++) {
+            let shelter = k == shelter_map && (fl & F_SPOT_SHELTER) != 0u;
+            let takes = caster || shelter;
+            if (takes && (fl & (F_SPOT << k)) != 0u && spot_in(k, c, r) && !(shelter && moves)) {
+                m |= 1u << (BIN_SPOT + k);
+            }
+        }
+    }
+    let solid = fp >= PASS_OPAQUE && fp <= PASS_MASK_2S;
+    if (reflects && solid) {
+        if (((fl & F_WATER) != 0u && sphere_in(frame.water, c, r)) ||
+            ((fl & F_WATER_AIR) != 0u && sphere_in(frame.water_air, c, r))) {
+            m |= 1u << BIN_REFL_WATER;
+        }
+        if ((fl & F_MIRROR) != 0u && sphere_in(frame.mirror, c, r)) {
+            m |= 1u << BIN_REFL_MIRROR;
+        }
+    }
+    if (captured && solid) {
+        m |= 1u << BIN_PROBE;
+        if ((fl & F_SHADOW_STATS) != 0u) {
+            atomicAdd(&wg_stats[2], tris);
+        }
+    }
+    if (in_view && solid) {
+        // an opaque face that fades is drawn with the masked ones, whose
+        // shaders may leave pixels out (their alpha test passes it whole:
+        // object.wgsl mask_cutoff)
+        let dithered = gone > 0u && fp <= PASS_OPAQUE_2S;
+        m |= 1u << (fp - PASS_OPAQUE + select(0u, 2u, dithered));
+        atomicAdd(&wg_stats[1], tris);
+    }
+    return m;
+}
+
+@compute @workgroup_size(128)
+fn cs_classify(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    if (lid < BINS) {
+        atomicStore(&wg_bins[lid], 0u);
+    }
+    if (lid < 3u) {
+        atomicStore(&wg_stats[lid], 0u);
+    }
+    if (lid < SHADOW_STATS) {
+        atomicStore(&wg_shadow[lid], 0u);
+    }
+    workgroupBarrier();
+    let i = gid.x;
+    var m = 0u;
+    if (i < frame.sizes.x) {
+        m = face_mask(i);
+        masks[i] = vec2<u32>(m, face_edge);
+        if (m != 0u && !index_range_fits(faces[i])) {
+            atomicAdd(&counts[COUNT_CLAMPED], 1u);
+        }
+    }
+    for (var b = 0u; b < BINS; b++) {
+        if (((m >> b) & 1u) != 0u) {
+            atomicAdd(&wg_bins[b], 1u);
+        }
+    }
+    workgroupBarrier();
+    if (lid < BINS) {
+        group_data[wid.x * BINS + lid] = atomicLoad(&wg_bins[lid]);
+    }
+    if (lid == 0u) {
+        atomicAdd(&counts[COUNT_VISIBLE], atomicLoad(&wg_stats[0]));
+        atomicAdd(&counts[COUNT_TRIANGLES], atomicLoad(&wg_stats[1]));
+        if ((frame.sizes.w & F_SHADOW_STATS) != 0u) {
+            atomicAdd(&counts[COUNT_PROBE_TRIS], atomicLoad(&wg_stats[2]));
+        }
+    }
+    if (lid < SHADOW_STATS && (frame.sizes.w & F_SHADOW_STATS) != 0u) {
+        atomicAdd(&counts[COUNT_SHADOW + lid], atomicLoad(&wg_shadow[lid]));
+    }
+}
+
+var<workgroup> scan_tmp: array<u32, 256>;
+
+// One workgroup per bin: exclusive prefix sum of the workgroup counts, in
+// place, 256 at a time.
+@compute @workgroup_size(256)
+fn cs_scan(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>) {
+    let b = wid.x;
+    let n = frame.groups.x;
+    var carry = 0u;
+    for (var base = 0u; base < n; base += 256u) {
+        let g = base + lid;
+        var v = 0u;
+        if (g < n) {
+            v = group_data[g * BINS + b];
+        }
+        scan_tmp[lid] = v;
+        workgroupBarrier();
+        for (var off = 1u; off < 256u; off <<= 1u) {
+            var add = 0u;
+            if (lid >= off) {
+                add = scan_tmp[lid - off];
+            }
+            workgroupBarrier();
+            scan_tmp[lid] += add;
+            workgroupBarrier();
+        }
+        if (g < n) {
+            group_data[g * BINS + b] = carry + scan_tmp[lid] - v;
+        }
+        carry += scan_tmp[255];
+        workgroupBarrier();
+    }
+    if (lid == 0u) {
+        atomicStore(&counts[b], carry);
+    }
+}
+
+// One 8-bit counter per bin, four bins per lane (128 threads: at most 128).
+struct BinPack {
+    low: vec4<u32>,
+    high: vec4<u32>,
+}
+
+fn pack_bins(m: u32) -> BinPack {
+    var v: BinPack;
+    v.low = vec4<u32>(0u);
+    v.high = vec4<u32>(0u);
+    for (var b = 0u; b < BINS; b++) {
+        if (((m >> b) & 1u) != 0u) {
+            if (b < 16u) {
+                v.low[b >> 2u] += 1u << ((b & 3u) * 8u);
+            } else {
+                v.high[(b - 16u) >> 2u] += 1u << ((b & 3u) * 8u);
+            }
+        }
+    }
+    return v;
+}
+
+fn write_args(slot: u32, f: CullFace, rec: u32, instances: u32) {
+    let a = slot * 5u;
+    var first_index = f.first_index;
+    var index_count = f.index_count;
+    if (!index_range_fits(f)) {
+        first_index = min(first_index, frame.groups.z);
+        index_count = 0u;
+    }
+    args[a] = index_count;
+    args[a + 1u] = instances;
+    args[a + 2u] = first_index;
+    args[a + 3u] = bitcast<u32>(f.base_vertex);
+    args[a + 4u] = rec;
+}
+
+var<workgroup> ranks: array<BinPack, 128>;
+
+@compute @workgroup_size(128)
+fn cs_scatter(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    let i = gid.x;
+    var m = 0u;
+    if (i < frame.sizes.x) {
+        m = masks[i].x;
+    }
+    let own = pack_bins(m);
+    ranks[lid] = own;
+    workgroupBarrier();
+    // inclusive prefix sum of the packed counters (no carry between fields)
+    for (var off = 1u; off < 128u; off <<= 1u) {
+        var add: BinPack;
+        add.low = vec4<u32>(0u);
+        add.high = vec4<u32>(0u);
+        if (lid >= off) {
+            add = ranks[lid - off];
+        }
+        workgroupBarrier();
+        ranks[lid].low += add.low;
+        ranks[lid].high += add.high;
+        workgroupBarrier();
+    }
+    if (m == 0u) {
+        return;
+    }
+    let low = ranks[lid].low - own.low;
+    let high = ranks[lid].high - own.high;
+    let f = faces[i];
+    let cap = frame.sizes.z;
+    let occlusion = (frame.sizes.w & F_OCCLUSION) != 0u;
+    for (var b = 0u; b < BINS; b++) {
+        if (((m >> b) & 1u) == 0u) {
+            continue;
+        }
+        var packed: u32;
+        if (b < 16u) {
+            packed = low[b >> 2u];
+        } else {
+            packed = high[(b - 16u) >> 2u];
+        }
+        let rank = (packed >> ((b & 3u) * 8u)) & 0xffu;
+        let pos = group_data[wid.x * BINS + b] + rank;
+        write_args(b * cap + pos, f, i, 1u);
+        if (b < MAIN_BINS && occlusion) {
+            // phase 1 prepass: what was visible last frame
+            var was = 1u;
+            if (i < arrayLength(&visibility)) {
+                was = visibility[i];
+            }
+            if (was != 0u) {
+                let k = atomicAdd(&counts[COUNT_PRE1 + b], 1u);
+                write_args((REGION_PRE1 + b) * cap + k, f, i, 1u);
+            }
+        }
+    }
+}
+
+// Occlusion of the main bins against the Hi-Z of the phase 1 depth. One
+// row of workgroups per main bin.
+@compute @workgroup_size(64)
+fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
+    let b = wid.y;
+    let j = gid.x;
+    if (b >= MAIN_BINS || j >= atomicLoad(&counts[b])) {
+        return;
+    }
+    let cap = frame.sizes.z;
+    let a = (b * cap + j) * 5u;
+    let rec = args[a + 4u];
+    let f = faces[rec];
+    var vis = true;
+    if (f.object < frame.sizes.y) {
+        vis = hiz_sphere_visible(hiz, spheres[f.object], occl.view_proj, occl.screen, occl.levels);
+    }
+    args[a + 1u] = select(0u, 1u, vis);
+    // drawn by phase 1 = visible last frame (cs_scatter)
+    var was = 1u;
+    if (rec < arrayLength(&visibility)) {
+        was = visibility[rec];
+        visibility[rec] = select(0u, 1u, vis);
+    }
+    // phase 2 prepass: visible now, not drawn by phase 1
+    if (vis && was == 0u) {
+        let k = atomicAdd(&counts[COUNT_PRE2 + b], 1u);
+        let p2 = ((REGION_PRE2 + b) * cap + k) * 5u;
+        for (var n = 0u; n < 5u; n++) {
+            args[p2 + n] = args[a + n];
+        }
+    }
+    if (!vis) {
+        atomicAdd(&counts[COUNT_HIDDEN], 1u);
+    }
+}

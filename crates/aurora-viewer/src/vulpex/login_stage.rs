@@ -1,0 +1,925 @@
+//! Vulpex's wide login stage: the login screen of the KRS viewer
+//! (krs-viewer, crates/krs-shell/src/login_screen.rs, GPL-3.0), drawn in the
+//! Vulpex colours on a window of at least 1500 x 800. The selected account's
+//! portrait over a slanted Copper slab, its name in large capitals, the saved
+//! accounts as square chips, and a column with the grid, the start, the last
+//! place and the Log in plate. A smaller window, the first account and the
+//! high-contrast palette keep Aurora's cards. Credentials still go through
+//! the viewer's own dialog and login path.
+//!
+//! The KRS screen's host-only choices (desktop session or Legacy window, the
+//! last layout, a chosen picture) have no meaning in the viewer and are left
+//! out; its Grid and Start values are the viewer's own selectors here.
+//!
+//! A child module of `ui::login::carousel` (attached with `#[path]`), so it
+//! reuses the carousel's private helpers (selection, start controls, the
+//! derez snapshot) instead of copying them.
+
+use super::*;
+use egui::Color32;
+
+/// Whether the window is wide enough for the stage (`Layout::host`).
+pub(super) fn wide(screen: Rect) -> bool {
+    screen.width() >= 1500.0 && screen.height() >= 800.0
+}
+
+/// The brand's colours for the login screen of a wide window; None keeps
+/// the theme's palette (a smaller window, or the high-contrast palette).
+pub(super) fn palette(p: &Palette, screen: Rect) -> Option<Palette> {
+    use crate::theme::hex;
+    use vulpex_brand::colors::{APRICOT, CHALK, COPPER, GRAPHITE};
+    (wide(screen) && !p.high_contrast).then(|| Palette {
+        violet: hex(COPPER),
+        violet_light: hex(APRICOT),
+        violet_pale: hex(APRICOT),
+        indigo: hex(GRAPHITE),
+        indigo_light: hex(APRICOT),
+        teal: hex(COPPER),
+        navy: hex(GRAPHITE),
+        ink: hex(CHALK),
+        on_accent: hex(GRAPHITE),
+        ..*p
+    })
+}
+
+/// Draws the stage in place of the cards and returns its action; None when
+/// the window keeps the cards.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    logo: Option<&egui::TextureHandle>,
+    settings: &mut Settings,
+    form: &mut LoginForm,
+    info: &LoginInfo,
+    progress: Option<(&str, f32)>,
+    layout: &super::super::layout::Layout,
+    grids_open: bool,
+) -> Option<LoginAction> {
+    let stage = layout.host?;
+    let ctx = ui.ctx().clone();
+    // The high-contrast palette keeps its own background behind its controls.
+    if !p.high_contrast {
+        ui.painter()
+            .rect_filled(ctx.content_rect(), 0.0, crate::theme::hex(vulpex_brand::colors::GRAPHITE));
+    }
+    let enter = enter_pressed(&ctx, grids_open, form);
+    Some(host(&ctx, p, icons, logo, settings, form, info, progress, stage, enter))
+}
+
+/// The account's background picture: a button left of the login screen's
+/// Accessibility and Preferences buttons (`chrome.rs`, same row and size),
+/// with a menu to choose a picture or go back to the portrait.
+fn background_button(ctx: &Context, p: &Palette, backdrop: &mut crate::vulpex::login_backdrop::State, key: (String, String)) {
+    egui::Area::new(Id::unique("vulpex_login_background"))
+        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-101.0, 20.0))
+        .show(ctx, |ui| {
+            let button = widgets::action_button_if(
+                ui,
+                p,
+                "photo-filled",
+                "",
+                widgets::ActionKind::Flat,
+                Vec2::splat(30.0),
+                !backdrop.choosing(),
+            )
+            .on_hover_text(aurora_i18n::tr!("vulpex-login-background"));
+            let custom = backdrop.has_picture(&key);
+            crate::ui::menu::dropdown(&button, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                if crate::ui::menu::item(ui, p, "photo-filled", aurora_i18n::tr!("vulpex-login-background-choose")) {
+                    backdrop.choose(ctx, key.clone(), aurora_i18n::tr!("vulpex-login-background").to_string());
+                }
+                if custom && crate::ui::menu::item(ui, p, "restore", aurora_i18n::tr!("vulpex-login-background-reset")) {
+                    backdrop.reset(&key);
+                }
+            });
+        });
+}
+
+fn enter_pressed(ctx: &Context, grids_open: bool, form: &LoginForm) -> bool {
+    !grids_open
+        && !form.signup_open
+        && !egui::Popup::is_any_open(ctx)
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| i.modifiers == egui::Modifiers::NONE && i.key_pressed(egui::Key::Enter))
+}
+
+/// The KRS login screen's colours, from the Vulpex brand guide: Copper where
+/// the KRS screen has its red, Graphite and Chalk for its dark and white.
+struct Colors {
+    slab: Color32,
+    slab_lit: Color32,
+    dark: Color32,
+    panel: Color32,
+    control: Color32,
+    border: Color32,
+    text: Color32,
+    text_2: Color32,
+    white: Color32,
+    lit: Color32,
+}
+
+impl Colors {
+    fn new() -> Self {
+        use crate::theme::hex;
+        use vulpex_brand::colors::{APRICOT, CHALK, COPPER, GRAPHITE};
+        Self {
+            slab: hex(COPPER),
+            slab_lit: hex(APRICOT),
+            dark: hex(GRAPHITE),
+            panel: hex("#1A1A1A"),
+            control: hex("#2B2B2B"),
+            border: hex("#3A3A3A"),
+            text: hex("#E6E6E6"),
+            text_2: hex("#B8B8B8"),
+            white: hex(CHALK),
+            lit: hex("#FFFFFF"),
+        }
+    }
+}
+
+/// The part of a picture that fills `rect` without stretching it: its
+/// middle, cut to the rect's shape; a tall picture keeps its top (the face).
+fn cover_uv(picture: Vec2, rect: Rect) -> Rect {
+    let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    if picture.x <= 0.0 || picture.y <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return whole;
+    }
+    let (wanted, has) = (rect.width() / rect.height(), picture.x / picture.y);
+    if has > wanted {
+        let part = wanted / has;
+        Rect::from_min_max(egui::pos2(0.5 - part * 0.5, 0.0), egui::pos2(0.5 + part * 0.5, 1.0))
+    } else {
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, has / wanted))
+    }
+}
+
+/// A rect going from one colour to another, left to right or top to bottom.
+fn fade(painter: &egui::Painter, rect: Rect, from: Color32, to: Color32, across: bool) {
+    let mut mesh = egui::Mesh::default();
+    let (top_right, bottom_left) = if across { (to, from) } else { (from, to) };
+    mesh.colored_vertex(rect.left_top(), from);
+    mesh.colored_vertex(rect.right_top(), top_right);
+    mesh.colored_vertex(rect.right_bottom(), to);
+    mesh.colored_vertex(rect.left_bottom(), bottom_left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// How long a newly shown account takes to slide in.
+const ENTRANCE_SECONDS: f32 = 0.7;
+
+/// 0 to 1, fast then gently (cubic ease-out).
+fn ease_out(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+/// The slanted slab, `color` solid from its left edge (`left`) to `solid`
+/// units in, then fading out to its right edge `right` (each `.0` along the
+/// top, `.1` along the bottom, both from `left`). Its top and bottom edges
+/// fade in over `feather` units, so the picture around it shows no hard line.
+#[allow(clippy::too_many_arguments)]
+fn slab(painter: &egui::Painter, left: f32, top: f32, bottom: f32, solid: (f32, f32), right: (f32, f32), feather: f32, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::TRANSPARENT;
+    let feather = feather.clamp(0.0, (bottom - top) * 0.5);
+    let rows = [top, top + feather, bottom - feather, bottom];
+    for (r, y) in rows.iter().enumerate() {
+        // where this row meets the slanted edges
+        let k = if bottom > top { (y - top) / (bottom - top) } else { 0.0 };
+        let lerp = |(a, b): (f32, f32)| a + (b - a) * k;
+        let inner = if r == 0 || r == 3 { clear } else { color };
+        mesh.colored_vertex(egui::pos2(left, *y), inner);
+        mesh.colored_vertex(egui::pos2(left + lerp(solid), *y), inner);
+        mesh.colored_vertex(egui::pos2(left + lerp(right), *y), clear);
+    }
+    for r in 0..3u32 {
+        for c in 0..2u32 {
+            let a = r * 3 + c;
+            mesh.add_triangle(a, a + 1, a + 4);
+            mesh.add_triangle(a, a + 4, a + 3);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// How many rays fall through the slab.
+const RAYS: u32 = 7;
+
+/// Soft slanted beams of `color`, added to what is under them (additive
+/// light), brightest at the top of `area` and fading downwards; each one
+/// breathes slowly with `t` (still at a constant `t`).
+fn god_rays(painter: &egui::Painter, area: Rect, t: f32, color: Color32, strength: f32) {
+    let light = |k: f32| {
+        let k = (k * strength).clamp(0.0, 1.0);
+        Color32::from_rgba_premultiplied(
+            (f32::from(color.r()) * k) as u8,
+            (f32::from(color.g()) * k) as u8,
+            (f32::from(color.b()) * k) as u8,
+            0,
+        )
+    };
+    let clear = Color32::TRANSPARENT;
+    let mut mesh = egui::Mesh::default();
+    // the rays lean to the left as they fall, like light from the top right
+    let lean = area.height() * 0.35;
+    for i in 0..RAYS {
+        let x = area.min.x + hash(i * 7 + 11) * area.width();
+        let half = area.width() * (0.035 + hash(i * 7 + 12) * 0.06);
+        let breathe = 0.65 + 0.35 * (t * (0.18 + hash(i * 7 + 13) * 0.22) + i as f32 * 1.7).sin();
+        let peak = (0.06 + hash(i * 7 + 14) * 0.10) * breathe;
+        let base = mesh.vertices.len() as u32;
+        // clear at both ends, brightest a quarter of the way down
+        let rows = [(area.min.y, 0.0), (area.min.y + area.height() * 0.25, peak), (area.max.y, 0.0)];
+        for (y, k) in rows {
+            let dx = (y - area.min.y) / area.height().max(1.0) * lean;
+            mesh.colored_vertex(egui::pos2(x - half - dx, y), clear);
+            mesh.colored_vertex(egui::pos2(x - dx, y), light(k));
+            mesh.colored_vertex(egui::pos2(x + half - dx, y), clear);
+        }
+        for r in 0..2 {
+            for c in 0..2 {
+                let a = base + r * 3 + c;
+                mesh.add_triangle(a, a + 1, a + 4);
+                mesh.add_triangle(a, a + 4, a + 3);
+            }
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// `color` towards the lower left of `rect`, under the name: clear at its
+/// top, its bottom and its right, so it has no edge.
+fn corner_shade(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::TRANSPARENT;
+    let deepest = rect.min.y + rect.height() * 0.7;
+    for (y, left) in [(rect.min.y, clear), (deepest, color), (rect.max.y, clear)] {
+        mesh.colored_vertex(egui::pos2(rect.min.x, y), left);
+        mesh.colored_vertex(egui::pos2(rect.max.x, y), clear);
+    }
+    mesh.add_triangle(0, 1, 3);
+    mesh.add_triangle(0, 3, 2);
+    mesh.add_triangle(2, 3, 5);
+    mesh.add_triangle(2, 5, 4);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The part of `uv` shown at `t` seconds: a slow zoom of up to 5 % and a
+/// pan inside it, never past its edges; `uv` itself at 0.
+fn drift(uv: Rect, t: f32) -> Rect {
+    use std::f32::consts::TAU;
+    let zoom = 1.0 + 0.05 * (0.5 - 0.5 * (t * TAU / 28.0).cos());
+    let size = uv.size() / zoom;
+    let slack = uv.size() - size;
+    let fx = 0.5 - 0.5 * (t * TAU / 34.0).cos();
+    let fy = 0.5 - 0.5 * (t * TAU / 41.0).cos();
+    Rect::from_min_size(uv.min + egui::vec2(slack.x * fx, slack.y * fy), size)
+}
+
+/// A number in 0..1 that stays the same for `i`.
+fn hash(i: u32) -> f32 {
+    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 65535.0
+}
+
+/// How many embers rise at once.
+const EMBERS: u32 = 42;
+
+/// Small sparks of the brand's colours rising slowly from the bottom line,
+/// swaying, brightest halfway up.
+fn embers(painter: &egui::Painter, full: Rect, bottom_line: f32, u: f32, t: f32, colors: [Color32; 2]) {
+    let rise = (bottom_line - full.min.y) * 0.85;
+    for i in 0..EMBERS {
+        let speed = 0.025 + hash(i * 5) * 0.045;
+        let life = (t * speed + hash(i * 5 + 1)).fract();
+        let x = full.min.x + hash(i * 5 + 2) * full.width() + (t * 0.4 + i as f32).sin() * 18.0 * u;
+        let y = bottom_line - life * rise;
+        let size = (1.2 + hash(i * 5 + 3) * 2.4) * u;
+        let glow = (life * std::f32::consts::PI).sin() * (0.25 + 0.45 * hash(i * 5 + 4));
+        let color = colors[(i % 3 == 0) as usize];
+        painter.circle_filled(egui::pos2(x, y), size * 2.6, color.gamma_multiply(glow * 0.18));
+        painter.circle_filled(egui::pos2(x, y), size, color.gamma_multiply(glow));
+    }
+}
+
+/// A small label in capitals, letter-spaced.
+fn spaced(label: &str) -> String {
+    label.to_uppercase().chars().map(String::from).collect::<Vec<_>>().join(" ")
+}
+
+/// The name in capitals on one or two lines: the first name, then the rest.
+fn name_lines(username: &str) -> (String, String) {
+    let name = username.trim().replace('.', " ").to_uppercase();
+    match name.split_once(' ') {
+        Some((first, rest)) => (first.to_string(), rest.trim().to_string()),
+        None => (name, String::new()),
+    }
+}
+
+/// The letters shown for an account without a portrait.
+fn initials(username: &str) -> String {
+    let (first, rest) = name_lines(username);
+    first.chars().take(1).chain(rest.chars().take(1)).collect()
+}
+
+/// The first chip shown: as many chips as fit, the selected one among them.
+fn first_chip(selected: usize, fit: usize) -> usize {
+    if fit == 0 { selected } else { (selected + 1).saturating_sub(fit) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn host(
+    ctx: &Context,
+    p: &Palette,
+    icons: &Icons,
+    logo: Option<&egui::TextureHandle>,
+    settings: &mut Settings,
+    form: &mut LoginForm,
+    info: &LoginInfo,
+    progress: Option<(&str, f32)>,
+    stage: super::super::layout::HostStage,
+    enter: bool,
+) -> LoginAction {
+    let mut action = LoginAction::None;
+    // With no account, any form opened on this stage (an answer of the grid,
+    // a failed first login) is the full Add form, never the password prompt
+    // of a saved account; what was typed stays.
+    if form.accounts.is_empty() && form.editing {
+        form.adding = true;
+    }
+    let selected = index_of(settings, form).unwrap_or(0);
+    form.motion.stop();
+    let per_page = super::super::layout::Layout::new(ctx.content_rect(), form.accounts.len()).per_page;
+    let mut connect = false;
+    let mut choose = None;
+    let mut edited = None;
+    let mut hero = Rect::NOTHING;
+    let mut login_action = Rect::NOTHING;
+    let c = Colors::new();
+    let full = ctx.content_rect();
+    let (w, h) = (full.width(), full.height());
+    // one unit: a pixel of the 1080-line drawing the screen is laid out on
+    let u = (h / 1080.0).max(0.4);
+    let margin = 40.0 * u;
+    let bottom_line = super::super::layout::host_bottom_line(full);
+    let display = |size: f32| crate::vulpex::fonts::display(ctx, size);
+    let rule = egui::Stroke::new(1.0, c.white.gamma_multiply(150.0 / 255.0));
+    let enabled = !form.busy && form.pending_connect.is_none();
+    // None before the first account: the stage then offers to add one, as the
+    // KRS screen does (its plate reads "Add account")
+    let account = form.accounts.get(selected).cloned();
+    // the account's own background picture, else its portrait (the chips
+    // keep the portrait)
+    let backdrop = account.as_ref().and_then(|a| form.vulpex_backdrop.picture(ctx, &a.key()));
+    let portrait = backdrop.or_else(|| {
+        account
+            .as_ref()
+            .and_then(|a| a.agent)
+            .and_then(|agent| form.portraits.get(&agent))
+            .cloned()
+    });
+    // the animation: the picture drifts, embers rise, and a newly shown
+    // account slides in; Reduce motion (Preferences › Accessibility) keeps
+    // the stage still
+    let motion = !settings.reduce_motion;
+    let now = ctx.input(|i| i.time);
+    let entrance = match (&account, motion) {
+        (Some(account), true) => ease_out(form.vulpex_backdrop.shown_for(&account.key(), now) / ENTRANCE_SECONDS),
+        _ => 1.0,
+    };
+    let t = now as f32;
+    let key = account.as_ref().map(|a| a.key());
+
+    egui::Area::new(Id::unique("host_hero"))
+        .order(egui::Order::Background)
+        .fixed_pos(full.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(full);
+            ui.set_min_size(full.size());
+            if !enabled {
+                ui.disable();
+            }
+            let painter = ui.painter().clone();
+            painter.rect_filled(full, 0.0, c.dark);
+
+            // the picture of the account, over the whole left of the stage
+            // up to the controls (the slab lies over its left part)
+            let picture = Rect::from_min_max(egui::pos2(full.min.x, full.min.y), egui::pos2(full.min.x + w * 0.70, bottom_line));
+            match &portrait {
+                Some(texture) => {
+                    let uv = cover_uv(texture.size_vec2(), picture);
+                    let uv = if motion { drift(uv, t) } else { uv };
+                    painter.image(
+                        texture.id(),
+                        picture,
+                        uv,
+                        widgets::PICTURE_TINT.gamma_multiply(0.35 + 0.65 * entrance),
+                    );
+                    let edge = w * 0.05;
+                    // darker under the top line, so the name of the viewer reads
+                    fade(
+                        &painter,
+                        Rect::from_min_max(picture.min, egui::pos2(picture.max.x, picture.min.y + h * 0.16)),
+                        c.dark.gamma_multiply(200.0 / 255.0),
+                        Color32::TRANSPARENT,
+                        false,
+                    );
+                    fade(
+                        &painter,
+                        Rect::from_min_max(egui::pos2(picture.max.x - edge, picture.min.y), picture.max),
+                        Color32::TRANSPARENT,
+                        c.dark,
+                        true,
+                    );
+                    fade(
+                        &painter,
+                        Rect::from_min_max(egui::pos2(picture.min.x, picture.max.y - h * 0.22), picture.max),
+                        Color32::TRANSPARENT,
+                        c.dark,
+                        false,
+                    );
+                }
+                None => {
+                    if let Some(account) = &account {
+                        painter.text(
+                            egui::pos2(picture.center().x, full.min.y + h * 0.36),
+                            egui::Align2::CENTER_CENTER,
+                            initials(&account.username),
+                            display(300.0 * u),
+                            c.white.gamma_multiply(26.0 / 255.0),
+                        );
+                    }
+                }
+            }
+
+            // the slab over the left of the picture: solid Copper on the left,
+            // fading out to the right so the picture shows through; it slides
+            // in with a newly shown account
+            let slab_top = full.min.y + 118.0 * u;
+            // at 80 % of the height, and always 4 units above the account
+            // chips (the bottom line rises above the footer on a short window);
+            // the slanted edge keeps its slope
+            let slab_bottom = (full.min.y + h * 0.80).min(bottom_line - 136.0 * u);
+            let along = (slab_bottom - slab_top) / (full.min.y + h * 0.80 - slab_top);
+            let shift = -(1.0 - entrance) * w * 0.5;
+            slab(
+                &painter,
+                full.min.x + shift,
+                slab_top,
+                slab_bottom,
+                // a short fade, slanted like the slab's edge used to be
+                (w * 0.18, w * (0.18 - 0.06 * along)),
+                (w * 0.36, w * (0.36 - 0.08 * along)),
+                // a glow with no edge: it fades in and out over almost a
+                // third of its height
+                (slab_bottom - slab_top) * 0.3,
+                // translucent: a glow of Copper over the picture, not a block
+                c.slab.gamma_multiply(0.42 * entrance.max(0.0)),
+            );
+            // slanted rays of light falling through it
+            god_rays(
+                &painter,
+                Rect::from_min_max(
+                    egui::pos2(full.min.x + shift, slab_top),
+                    egui::pos2(full.min.x + w * 0.40 + shift, slab_bottom),
+                ),
+                if motion { t } else { 0.0 },
+                c.slab_lit,
+                entrance,
+            );
+            // darker towards its bottom left corner, under the name
+            corner_shade(
+                &painter,
+                Rect::from_min_max(
+                    egui::pos2(full.min.x + shift, full.min.y + h * 0.45),
+                    egui::pos2(full.min.x + w * 0.30 + shift, slab_bottom),
+                ),
+                c.dark.gamma_multiply(200.0 / 255.0 * entrance),
+            );
+
+            // embers rising over the stage
+            if motion {
+                embers(&painter, full, bottom_line, u, t, [c.slab, c.slab_lit]);
+            }
+
+            // the top line: the name of the viewer, and two hairlines
+            let top = full.min.y + 30.0 * u;
+            let wordmark = vulpex_brand::NAME.to_uppercase().replace(' ', "  //  ");
+            // the fox mark beside the name, a quarter of its width apart and
+            // centred on it (the brand guide's horizontal signature)
+            let fox = 40.0 * u;
+            let mut name_x = full.min.x + margin + 14.0 * u;
+            // the two-tone logo (Copper and Apricot); without it, the fox
+            // icon (a one-colour mask) in Copper
+            let mark = logo
+                .map(|logo| (logo, widgets::PICTURE_TINT))
+                .or_else(|| icons.get("vulpex-fox").map(|icon| (icon, c.slab)));
+            if let Some((mark, tint)) = mark {
+                let at = Rect::from_center_size(egui::pos2(name_x + fox * 0.5, top), egui::vec2(fox, fox));
+                painter.image(mark.id(), at, Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
+                name_x += fox * 1.25;
+            }
+            painter.text(
+                egui::pos2(name_x, top),
+                egui::Align2::LEFT_CENTER,
+                wordmark,
+                display(26.0 * u),
+                c.white,
+            );
+            let line_y = full.min.y + 68.0 * u;
+            painter.line_segment(
+                [egui::pos2(full.min.x + margin, line_y), egui::pos2(full.min.x + w * 0.32, line_y)],
+                rule,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(picture.max.x - w * 0.02, line_y),
+                    egui::pos2(full.max.x - margin, line_y),
+                ],
+                rule,
+            );
+
+            // the name, at most 130 units and kept inside the solid part of
+            // the slab, clear of the picture's subject
+            // (before the first account, the invitation to add one)
+            let (first, rest) = match &account {
+                Some(account) => name_lines(&account.username),
+                None => name_lines(aurora_i18n::tr!("login-accounts-first-title")),
+            };
+            let room = (w * 0.25 - margin - 16.0 * u).min(stage.hero.width());
+            let mut size = 130.0 * u;
+            for line in [&first, &rest] {
+                let wide = painter.layout_no_wrap(line.clone(), display(size), c.white).size().x;
+                if wide > room {
+                    size *= room / wide;
+                }
+            }
+            let base = full.min.y + h * 0.765;
+            let lines: Vec<&String> = [&first, &rest].into_iter().filter(|l| !l.is_empty()).collect();
+            for (i, line) in lines.iter().rev().enumerate() {
+                let at = egui::pos2(
+                    full.min.x + margin + 16.0 * u - (1.0 - entrance) * 60.0 * u,
+                    base - i as f32 * size * 0.92,
+                );
+                painter.text(
+                    at + egui::vec2(0.0, 5.0 * u),
+                    egui::Align2::LEFT_BOTTOM,
+                    line.as_str(),
+                    display(size),
+                    c.dark.gamma_multiply(150.0 / 255.0 * entrance),
+                );
+                hero = hero.union(painter.text(
+                    at,
+                    egui::Align2::LEFT_BOTTOM,
+                    line.as_str(),
+                    display(size),
+                    c.white.gamma_multiply(entrance),
+                ));
+            }
+
+            // the accounts
+            let row = stage.accounts;
+            let chip_w = 330.0 * u;
+            let links = 420.0 * u;
+            let fit = (((row.width() - links) / (chip_w + 14.0 * u)).floor().max(1.0)) as usize;
+            let mut cx = row.min.x;
+            for (i, other) in form.accounts.iter().enumerate().skip(first_chip(selected, fit)).take(fit) {
+                let chip = Rect::from_min_size(egui::pos2(cx, row.min.y), egui::vec2(chip_w, row.height()));
+                let response = ui.interact(chip, Id::unique(("vulpex_login_chip", i)), Sense::click());
+                let chosen = i == selected;
+                if chosen {
+                    painter.rect_filled(chip, 0.0, c.panel.gamma_multiply(235.0 / 255.0));
+                    painter.rect_stroke(chip, 0.0, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+                    painter.rect_filled(Rect::from_min_size(chip.min, egui::vec2(8.0 * u, chip.height())), 0.0, c.slab);
+                } else if response.hovered() {
+                    painter.rect_filled(chip, 0.0, c.panel.gamma_multiply(150.0 / 255.0));
+                }
+                let thumb = Rect::from_min_size(
+                    chip.min + egui::vec2(20.0 * u, 6.0 * u),
+                    egui::vec2(chip.height() - 12.0 * u, chip.height() - 12.0 * u),
+                );
+                match other.agent.and_then(|agent| form.portraits.get(&agent)) {
+                    Some(texture) => {
+                        painter.image(texture.id(), thumb, cover_uv(texture.size_vec2(), thumb), widgets::PICTURE_TINT);
+                    }
+                    None => {
+                        painter.rect_filled(thumb, 0.0, c.control);
+                        painter.text(
+                            thumb.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initials(&other.username),
+                            display(34.0 * u),
+                            c.text,
+                        );
+                    }
+                }
+                painter.rect_stroke(thumb, 0.0, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    other.username.trim().to_lowercase(),
+                    egui::FontId::proportional(24.0 * u),
+                    if chosen { c.white } else { c.text },
+                );
+                job.wrap.max_width = chip.max.x - thumb.max.x - 26.0 * u;
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                let name = painter.layout_job(job);
+                painter.galley(
+                    egui::pos2(thumb.max.x + 16.0 * u, chip.center().y - name.size().y * 0.5),
+                    name,
+                    c.text,
+                );
+                if response.clicked() {
+                    choose = Some(i);
+                }
+                cx += chip_w + 14.0 * u;
+            }
+            let link = |x: f32, label: &str, key: &str| -> (f32, bool) {
+                let text = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(20.0 * u), c.text);
+                let r = Rect::from_min_size(egui::pos2(x, row.min.y), egui::vec2(text.size().x + 36.0 * u, row.height()));
+                let response = ui.interact(r, Id::unique(("vulpex_login_link", key)), Sense::click());
+                painter.line_segment(
+                    [egui::pos2(r.min.x, r.min.y + 26.0 * u), egui::pos2(r.min.x, r.max.y - 26.0 * u)],
+                    egui::Stroke::new(1.0, c.border),
+                );
+                painter.text(
+                    egui::pos2(r.min.x + 20.0 * u, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(20.0 * u),
+                    if response.hovered() { c.white } else { c.text_2 },
+                );
+                (r.max.x, response.clicked())
+            };
+            let add_label = format!("+  {}", aurora_i18n::tr!("login-accounts-add"));
+            let (next, add) = link(cx + 6.0 * u, &add_label, "add");
+            let manage = !form.accounts.is_empty() && link(next + 8.0 * u, aurora_i18n::tr!("login-accounts-manage"), "manage").1;
+            if add {
+                choose = Some(form.accounts.len());
+            }
+            if manage {
+                form.managing = true;
+            }
+
+            // the column of the account: its grid, where it starts, its last place
+            let column = stage.controls;
+            painter.line_segment(
+                [
+                    egui::pos2(column.min.x - 30.0 * u, column.min.y),
+                    egui::pos2(column.min.x - 30.0 * u, bottom_line - 30.0 * u),
+                ],
+                rule,
+            );
+            let mut y = match &account {
+                Some(_) => {
+                    let fields = ui
+                        .scope_builder(
+                            egui::UiBuilder::new().max_rect(Rect::from_min_max(column.min, egui::pos2(column.max.x, column.max.y))),
+                            |ui| {
+                                let mut changed = form.accounts[selected].clone();
+                                let previous = changed.key();
+                                let mut favorites = super::super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
+                                if controls(ui, p, icons, &mut changed, &mut form.start_slurl, &mut favorites, &settings.grids) {
+                                    edited = Some((previous.clone(), changed));
+                                }
+                                favorites.keep(&mut form.start_favorite, previous);
+                            },
+                        )
+                        .response
+                        .rect;
+                    let y = fields.max.y + 20.0 * u;
+                    painter.line_segment([egui::pos2(column.min.x, y), egui::pos2(column.max.x, y)], rule);
+                    y + 38.0 * u
+                }
+                // the grid and the start are chosen in the Add form
+                None => column.min.y,
+            };
+
+            let place = Rect::from_min_size(egui::pos2(column.min.x, y), egui::vec2(column.width(), 150.0 * u));
+            painter.rect_filled(place, 0.0, c.panel);
+            let last_place = account.as_ref().and_then(|a| a.last_place.as_ref());
+            let picture = last_place.and_then(|location| form.places.get(location));
+            if let Some(texture) = picture {
+                painter.image(texture.id(), place, cover_uv(texture.size_vec2(), place), widgets::PICTURE_TINT);
+                fade(&painter, place, Color32::TRANSPARENT, c.dark.gamma_multiply(0.8), false);
+                // a shade under the label, which a light picture would swallow
+                let band = Rect::from_min_size(place.min, egui::vec2(place.width(), 56.0 * u));
+                fade(&painter, band, c.dark.gamma_multiply(0.75), Color32::TRANSPARENT, false);
+            }
+            painter.rect_stroke(place, 0.0, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+            let region = last_place.map(|place| place.region.trim()).filter(|r| !r.is_empty());
+            painter.circle_filled(egui::pos2(place.min.x + 30.0 * u, place.max.y - 30.0 * u), 7.0 * u, c.slab);
+            painter.text(
+                egui::pos2(place.min.x + 50.0 * u, place.max.y - 30.0 * u),
+                egui::Align2::LEFT_CENTER,
+                region.map_or_else(|| aurora_i18n::tr!("login-accounts-place-after-visit").to_string(), str::to_string),
+                egui::FontId::proportional(24.0 * u),
+                if region.is_some() { c.white } else { c.text_2 },
+            );
+            painter.text(
+                egui::pos2(place.min.x + 20.0 * u, place.min.y + 16.0 * u),
+                egui::Align2::LEFT_TOP,
+                spaced(aurora_i18n::tr!("login-accounts-last-place")),
+                egui::FontId::proportional(13.0 * u),
+                if picture.is_some() { c.white } else { c.text_2 },
+            );
+            y = place.max.y + 44.0 * u;
+
+            // the Log in plate
+            let button = Rect::from_min_size(egui::pos2(column.min.x, y), egui::vec2(column.width(), 100.0 * u));
+            let arrow = Rect::from_min_max(egui::pos2(button.max.x - 110.0 * u, button.min.y), button.max);
+            let can = enabled && (account.is_none() || form.block_reason.is_none());
+            let response = ui.interact(
+                button,
+                Id::unique("vulpex_login_plate"),
+                if can { Sense::click() } else { Sense::hover() },
+            );
+            let lit = can && response.hovered();
+            let dim = |color: Color32| if can { color } else { color.gamma_multiply(0.5) };
+            painter.rect_filled(button, 0.0, dim(if lit { c.lit } else { c.white }));
+            painter.rect_filled(arrow, 0.0, dim(if lit { c.slab_lit } else { c.slab }));
+            let plate = match account {
+                Some(_) => aurora_i18n::tr!("ui-login-log-in"),
+                None => aurora_i18n::tr!("login-accounts-add"),
+            };
+            // as large as the plate allows, for a longer translation
+            let room = arrow.min.x - button.min.x - 64.0 * u;
+            let wide = painter.layout_no_wrap(plate.to_string(), display(58.0 * u), c.dark).size().x;
+            let size = if wide > room { 58.0 * u * room / wide } else { 58.0 * u };
+            painter.text(
+                egui::pos2(button.min.x + 44.0 * u, button.center().y),
+                egui::Align2::LEFT_CENTER,
+                plate,
+                display(size),
+                c.dark,
+            );
+            let (ax, ay) = (arrow.center().x, arrow.center().y);
+            let shaft = egui::Stroke::new(4.0 * u, c.white);
+            painter.line_segment([egui::pos2(ax - 22.0 * u, ay), egui::pos2(ax + 22.0 * u, ay)], shaft);
+            painter.line_segment([egui::pos2(ax + 6.0 * u, ay - 16.0 * u), egui::pos2(ax + 22.0 * u, ay)], shaft);
+            painter.line_segment([egui::pos2(ax + 6.0 * u, ay + 16.0 * u), egui::pos2(ax + 22.0 * u, ay)], shaft);
+            login_action = button;
+            connect = can && response.clicked();
+            y = button.max.y + 26.0 * u;
+
+            // the keys
+            let key = Rect::from_min_size(egui::pos2(column.min.x + 4.0 * u, y), egui::vec2(86.0 * u, 36.0 * u));
+            painter.rect_stroke(key, 0.0, egui::Stroke::new(1.0, c.text_2), egui::StrokeKind::Inside);
+            painter.text(
+                key.center(),
+                egui::Align2::CENTER_CENTER,
+                aurora_i18n::tr!("vulpex-login-enter-key"),
+                egui::FontId::proportional(17.0 * u),
+                c.text,
+            );
+            painter.text(
+                egui::pos2(key.max.x + 22.0 * u, key.center().y),
+                egui::Align2::LEFT_CENTER,
+                match account {
+                    Some(_) => aurora_i18n::tr!("vulpex-login-keys-hint"),
+                    None => aurora_i18n::tr!("vulpex-login-keys-hint-add"),
+                },
+                egui::FontId::proportional(18.0 * u),
+                c.text_2,
+            );
+            if let Some(reason) = form.block_reason.filter(|_| account.is_some()) {
+                let mut job =
+                    egui::text::LayoutJob::simple(reason.to_string(), egui::FontId::proportional(18.0 * u), p.warn, column.width());
+                job.wrap.max_rows = 3;
+                let said = painter.layout_job(job);
+                painter.galley(egui::pos2(column.min.x + 4.0 * u, key.max.y + 16.0 * u), said, p.warn);
+            }
+
+            // the bottom line
+            painter.line_segment(
+                [
+                    egui::pos2(full.min.x + margin, bottom_line),
+                    egui::pos2(full.max.x - margin, bottom_line),
+                ],
+                rule,
+            );
+        });
+    if let Some(key) = key {
+        background_button(ctx, p, &mut form.vulpex_backdrop, key);
+    }
+    if motion {
+        // ~30 images/s are plenty for the drift and the embers
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    } else if entrance < 1.0 {
+        ctx.request_repaint();
+    }
+    if let Some((previous, account)) = edited {
+        let grid_changed = previous.0 != account.uri;
+        form.accounts[selected] = account.clone();
+        if grid_changed {
+            select(settings, form, selected);
+        } else {
+            account.apply(settings);
+        }
+        if std::env::var_os("AURORA_DEMO").is_none() {
+            crate::login_accounts::replace(&mut form.accounts, &previous, account);
+        }
+    }
+    if let Some(index) = choose {
+        if index == form.accounts.len() {
+            begin_adding(settings, form);
+        } else {
+            select(settings, form, index);
+            if form.accounts.len() > 3 {
+                centre(form, index, per_page);
+            }
+            form.selection_shown_for = Some(form.accounts[index].key());
+        }
+    }
+    if !form.editing && !form.managing && !form.show_info && !form.busy && !crate::ui::grids::is_open(ctx) && !egui::Popup::is_any_open(ctx)
+    {
+        if !ctx.egui_wants_keyboard_input() && !form.accounts.is_empty() {
+            let direction = ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    1
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    -1
+                } else {
+                    0
+                }
+            });
+            if direction != 0 {
+                let next = (selected as isize + direction).rem_euclid(form.accounts.len() as isize) as usize;
+                select(settings, form, next);
+                if form.accounts.len() > 3 {
+                    centre(form, next, per_page);
+                }
+                form.selection_shown_for = Some(form.accounts[next].key());
+            }
+        }
+        if (enter || connect) && form.accounts.is_empty() {
+            begin_adding(settings, form);
+        } else if (enter || connect) && form.block_reason.is_none() {
+            form.pending_connect = Some(selected);
+            form.pending_since = Some(ctx.input(|i| i.time));
+        }
+    }
+    if let Some(index) = form.pending_connect.take()
+        && form.accounts.get(index).is_some_and(|a| a.uri == settings.login_uri())
+    {
+        let now = ctx.input(|i| i.time);
+        if ctx.will_discard() || now - form.pending_since.unwrap_or(now) < 0.25 {
+            form.pending_connect = Some(index);
+        } else if form.block_reason.is_none() && (!form.password.is_empty() || form.stored.is_some()) {
+            let chosen = snapshot(
+                ctx,
+                egui::LayerId::new(egui::Order::Background, Id::unique("host_hero")),
+                hero,
+                login_action,
+            );
+            form.transition = Some(derez::Transition::new(ctx, chosen, Vec::new()));
+            form.pending_since = None;
+        } else {
+            form.editing = true;
+        }
+    }
+    let chrome_action = super::super::chrome::footer(ctx, p, icons, info, false, form);
+    if !matches!(chrome_action, LoginAction::None) {
+        action = chrome_action;
+    }
+    if (form.editing || (form.busy && form.adding)) && super::super::credentials_form::dialog(ctx, p, icons, settings, form, progress) {
+        action = LoginAction::Login;
+    }
+    if form.managing {
+        super::super::manager::show(ctx, p, icons, settings, form);
+    }
+    action
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::{drift, ease_out};
+    use egui::{Rect, pos2};
+
+    #[test]
+    fn the_entrance_eases_from_0_to_1() {
+        assert_eq!(ease_out(-1.0), 0.0);
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert_eq!(ease_out(3.0), 1.0);
+        assert!(ease_out(0.5) > 0.5);
+    }
+
+    #[test]
+    fn the_drift_starts_still_and_stays_inside_the_picture() {
+        let uv = Rect::from_min_max(pos2(0.1, 0.0), pos2(0.9, 0.7));
+        assert_eq!(drift(uv, 0.0), uv);
+        for step in 0..2000 {
+            let shown = drift(uv, step as f32 * 0.37);
+            assert!(uv.expand(1e-5).contains_rect(shown), "{shown:?} at step {step}");
+            assert!(shown.width() >= uv.width() / 1.05 - 1e-5);
+        }
+    }
+}
