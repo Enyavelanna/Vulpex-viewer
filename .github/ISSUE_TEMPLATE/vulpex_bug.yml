@@ -27,7 +27,7 @@ body:
     attributes:
       label: Vulpex version
       description: Right-click the bug button in the top bar to copy it, or open Help > About.
-      placeholder: 0.1.7-alpha
+      placeholder: 0.1.8-alpha
     validations:
       required: true
   - type: input

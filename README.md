@@ -18,11 +18,9 @@ Vulpex started as a pull request to [Aurora Viewer](https://github.com/Aurora-Vi
 
 ## Project status
 
-Vulpex is an alpha. It runs, but it’s rough around the edges, and some features don’t always play nicely together. Nothing game-breaking has turned up so far. The current **v0.1.7-alpha** release has portable Windows and Linux builds on the [Vulpex website](https://vulpex.krssystems.xyz/#/downloads). Grid checks on December 4 covered death attribution and event delivery through the worn helper, pings and replies between two residents, group membership, and marker transfers. The circular radar has had separate offline demo checks. [Combat test notes](docs/TESTING.md#combat-20)
+Vulpex is an alpha. It runs, but it’s rough around the edges, and some features don’t always play nicely together. Nothing game-breaking has turned up so far. The current **v0.1.8-alpha** release has portable Windows and Linux builds on the [Vulpex website](https://vulpex.krssystems.xyz/#/downloads). Grid checks on December 4 covered death attribution and event delivery through the worn helper, pings and replies between two residents, group membership, and marker transfers. The circular radar has had separate offline demo checks. [Combat test notes](docs/TESTING.md#combat-20)
 
-### Newer than v0.1.7-alpha
-
-This source is ahead of the download. These changes are in the code here and will reach players with the next release:
+### New in v0.1.8-alpha
 
 - **Combat guide:** nine short, optional steps that open on your first login.
 - **Combat history:** your past sessions, read from the combat logs saved on your PC.
@@ -32,7 +30,7 @@ This source is ahead of the download. These changes are in the code here and wil
 
 ## Get started
 
-The **Combat guide** opens on your first login and covers the steps below. It changes nothing until you click. Open it again from **Combat → Overview**. In v0.1.7-alpha, which has no guide, use the Combat window directly.
+The **Combat guide** opens on your first login and covers the steps below. It changes nothing until you click. Open it again from **Combat → Overview**.
 
 1. Open **Me → Advanced → Combat**, or use the **Combat** toolbar button. **Combat mode** is on from the start; its own button switches every combat tool off and on.
 2. In **HUD**, turn on the kill feed and its test mode, then drag the sample entries where you want them. Turn test mode off when you’re done.
