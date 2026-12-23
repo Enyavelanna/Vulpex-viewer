@@ -1,0 +1,25 @@
+name: Vulpex feature request
+description: Suggest a feature or an improvement for Vulpex Viewer
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything you write or attach here is **public**. Remove names, chat and passwords first.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What should Vulpex do, and when would you use it?
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: Another viewer, a HUD, or not at all.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots or examples.

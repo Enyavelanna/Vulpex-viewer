@@ -1,6 +1,6 @@
 # Security policy
 
-Thank you for helping keep Aurora Viewer and its users safe. If you think you
+Thank you for helping keep Vulpex Viewer and its users safe. If you think you
 found a security problem, please tell us **privately** first, so that we can
 fix it before it is made public.
 
@@ -9,11 +9,11 @@ fix it before it is made public.
 Please do **not** open a public issue, pull request or feedback post for a
 vulnerability.
 
-- **Preferred:** GitHub's private reporting, on the
-  [Security tab](https://github.com/Aurora-Viewer/Aurora-Viewer/security/advisories/new)
+- **For Vulpex:** GitHub's private reporting, on the
+  [Security tab](https://github.com/Enyavelanna/Vulpex-viewer/security/advisories/new)
   of this repository ("Report a vulnerability"). Only the maintainers see it.
-- **By e-mail:** [contact@aurora-viewer.org](mailto:contact@aurora-viewer.org),
-  with "Security" in the subject.
+- **If it also happens in Aurora Viewer**, which Vulpex is built on, tell the
+  Aurora team through [their private reporting](https://github.com/Aurora-Viewer/Aurora-Viewer/security/advisories/new).
 
 Helpful details:
 
@@ -35,9 +35,8 @@ Please give us a reasonable time to release a fix before you publish anything.
 
 ## Supported versions
 
-Only the **latest release** receives security fixes: the viewer updates itself
-from the [releases](https://github.com/Aurora-Viewer/Aurora-Viewer/releases)
-of this repository. Development builds of `main` are fixed through `main`.
+Only the **latest release** receives security fixes. Download it from the
+[Vulpex website](https://vulpex.krssystems.xyz/#/downloads). Development builds of `main` are fixed through `main`.
 
 ## Scope
 
