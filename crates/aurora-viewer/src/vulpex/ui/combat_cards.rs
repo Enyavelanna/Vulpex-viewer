@@ -1,6 +1,7 @@
 //! The building blocks of the Combat window's pages: a titled card, a
 //! switch row, a slider row, a pill, two columns that stack when narrow.
 //! Every tab is made of these, so the window reads as one dashboard.
+use crate::combat::{AssetId, asset_id};
 use crate::theme::Palette;
 use crate::ui::widgets;
 use egui::{Color32, RichText, Vec2, vec2};
@@ -9,9 +10,11 @@ use egui::{Color32, RichText, Vec2, vec2};
 pub(crate) const TWO_COLUMNS: f32 = 760.0;
 /// Width of a slider's rail in a card.
 const SLIDER_W: f32 = 150.0;
+/// Size of the muted explanations.
+pub(crate) const HELP_SIZE: f32 = 13.0;
 
-/// A titled block: icon, title, an optional count, and, once something in
-/// it differs from its default, a button that puts the defaults back.
+/// A titled block: icon, title, an optional count, and a reset button once
+/// something in it differs from its default.
 pub(crate) struct Card<'a> {
     icon: &'a str,
     title: &'a str,
@@ -137,7 +140,7 @@ pub(crate) fn confirm(ctx: &egui::Context, p: &Palette, id: &str, title: &str, b
 }
 
 pub(crate) fn muted(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(HELP_SIZE).color(p.muted)).wrap());
 }
 
 /// A warning line with the button that puts it right: what is switched off,
@@ -165,6 +168,34 @@ pub(crate) fn badge(ui: &mut egui::Ui, p: &Palette, text: &str, color: Color32) 
     ui.painter()
         .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, color.gamma_multiply(0.25));
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.ink);
+}
+
+/// One step of a short list: its number, or a tick once it is done, and the
+/// button that does it (none when `action` is empty: it does itself). True
+/// when the button was pressed.
+pub(crate) fn step_row(ui: &mut egui::Ui, p: &Palette, number: usize, done: bool, label: &str, action: &str) -> bool {
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        let (mark, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        ui.painter().rect_filled(mark, radius, if done { p.violet } else { p.raised });
+        if done {
+            widgets::paint_glyph(ui.painter(), "check", mark.center(), 14.0, p.on_accent);
+        } else {
+            let font = egui::FontId::proportional(12.5);
+            ui.painter().text(mark.center(), egui::Align2::CENTER_CENTER, number, font, p.ink);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !done && !action.is_empty() {
+                pressed = widgets::flat_button(ui, p, action).clicked();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let color = if done { p.muted } else { p.ink };
+                ui.add(egui::Label::new(RichText::new(label).color(color)).wrap());
+            });
+        });
+    });
+    pressed
 }
 
 /// A small heading that splits a long card into groups.
@@ -247,29 +278,6 @@ pub(crate) fn color_row(ui: &mut egui::Ui, p: &Palette, id: &str, label: &str, v
     field_row(ui, label, "", |ui| widgets::color_button(ui, p, id, value, alpha).changed())
 }
 
-/// What a field for an asset id holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AssetId {
-    /// Nothing: no sound, no image.
-    Empty,
-    /// An id that can be asked for.
-    Id(uuid::Uuid),
-    /// Words that are no id, or the null id: nothing would play or show.
-    Wrong,
-}
-
-/// Reads a field for an asset id, the spaces around it left aside.
-pub(crate) fn asset_id(value: &str) -> AssetId {
-    let value = value.trim();
-    if value.is_empty() {
-        return AssetId::Empty;
-    }
-    match uuid::Uuid::parse_str(value) {
-        Ok(id) if !id.is_nil() => AssetId::Id(id),
-        _ => AssetId::Wrong,
-    }
-}
-
 /// The spaces a paste brings around an id go: with them the id would be
 /// kept and never found.
 pub(crate) fn tidy_asset(value: &mut String) {
@@ -282,7 +290,7 @@ pub(crate) fn tidy_asset(value: &mut String) {
 /// sound that never plays would say nothing.
 pub(crate) fn asset_note(ui: &mut egui::Ui, p: &Palette, value: &str) {
     if asset_id(value) == AssetId::Wrong {
-        ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("combat-asset-wrong")).size(11.5).color(p.warn)).wrap());
+        ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("combat-asset-wrong")).size(HELP_SIZE).color(p.warn)).wrap());
     }
 }
 
@@ -291,11 +299,9 @@ pub(crate) fn asset_note(ui: &mut egui::Ui, p: &Palette, value: &str) {
 pub(crate) fn asset_row(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut String, test: &str) -> (bool, Option<uuid::Uuid>) {
     let mut play = None;
     let changed = field_row(ui, label, "", |ui| {
-        let id = asset_id(value);
-        if widgets::icon_button(ui, p, "player-play-filled", test, matches!(id, AssetId::Id(_)))
-            && let AssetId::Id(id) = id
-        {
-            play = Some(id);
+        let id = asset_id(value).id();
+        if widgets::icon_button(ui, p, "player-play-filled", test, id.is_some()) {
+            play = id;
         }
         let changed = ui
             .add(
@@ -355,6 +361,39 @@ pub(crate) fn gap(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name the viewer does not carry draws nothing, and nothing says so.
+    #[test]
+    fn every_card_has_an_icon_that_exists() {
+        fn sources(folder: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(folder).expect("read a source folder") {
+                let path = entry.expect("source entry").path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("read a source");
+                    out.push((path.display().to_string(), text));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vulpex/ui"), &mut files);
+        let mut seen = 0;
+        for (path, text) in &files {
+            for call in ["Card::new(\"", "title(ui, p, \""] {
+                for after in text.split(call).skip(1) {
+                    let icon = after.split('"').next().unwrap_or_default();
+                    // (these very words, in this test)
+                    if icon.is_empty() || icon == "," || icon.contains('\\') {
+                        continue;
+                    }
+                    assert!(crate::ui::icons::embedded(icon), "{path}: no icon is called {icon:?}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 20, "the cards are still written this way: {seen}");
+    }
 
     #[test]
     fn a_field_for_an_asset_tells_an_id_from_words_and_from_nothing() {

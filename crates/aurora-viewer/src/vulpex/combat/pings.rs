@@ -158,9 +158,9 @@ impl Settings {
     }
 
     pub fn cooldown(&self, now: Instant) -> f32 {
-        self.session
-            .last_ping
-            .map_or(0.0, |at| (3.0 - now.saturating_duration_since(at).as_secs_f32()).max(0.0))
+        self.session.last_ping.map_or(0.0, |at| {
+            (super::tactical::PING_COOLDOWN - now.saturating_duration_since(at).as_secs_f32()).max(0.0)
+        })
     }
 
     pub fn respond(&mut self, id: Uuid, now: Instant) -> bool {

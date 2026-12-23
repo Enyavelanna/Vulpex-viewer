@@ -24,17 +24,19 @@ pub(crate) fn explanation() -> &'static str {
 
 /// The line under the preview once the report is copied.
 pub(crate) fn copied(ui: &mut egui::Ui, p: &Palette) {
-    let discord = crate::links::DISCORD;
-    let text = aurora_i18n::text(if discord.is_empty() {
-        "vulpex-crash-copied"
-    } else {
+    let text = aurora_i18n::text(if !crate::links::NEW_ISSUE.is_empty() {
+        "vulpex-crash-copied-github"
+    } else if !crate::links::DISCORD.is_empty() {
         "vulpex-crash-copied-discord"
+    } else {
+        "vulpex-crash-copied"
     });
     ui.label(RichText::new(text).color(p.muted));
 }
 
 /// The buttons of the preview's row, right to left after Back: Copy the
-/// report, and Open Discord when Vulpex has one. True once copied.
+/// report, then GitHub's bug form and Discord when Vulpex has them. True once
+/// copied.
 pub(crate) fn buttons(ui: &mut egui::Ui, p: &Palette, title: &str, body: &str, enabled: bool, size: Vec2) -> bool {
     let mut copied = false;
     let copy = aurora_i18n::tr!("vulpex-crash-copy");
@@ -48,11 +50,20 @@ pub(crate) fn buttons(ui: &mut egui::Ui, p: &Palette, title: &str, body: &str, e
         ui.ctx().copy_text(format!("{title}\n\n{body}"));
         copied = true;
     }
-    let discord = crate::links::DISCORD;
-    if !discord.is_empty() {
-        let open = aurora_i18n::tr!("vulpex-open-discord");
-        if widgets::action_button(ui, p, "brand-discord-filled", open, ActionKind::Flat, size).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(discord));
+    for (icon, label, url) in [
+        (
+            "brand-github-filled",
+            aurora_i18n::tr!("vulpex-open-github"),
+            crate::links::NEW_ISSUE,
+        ),
+        (
+            "brand-discord-filled",
+            aurora_i18n::tr!("vulpex-open-discord"),
+            crate::links::DISCORD,
+        ),
+    ] {
+        if !url.is_empty() && widgets::action_button(ui, p, icon, label, ActionKind::Flat, size).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
     }
     copied

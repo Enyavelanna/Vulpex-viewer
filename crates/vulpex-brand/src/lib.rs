@@ -81,20 +81,22 @@ pub const SLURL_PIPE: &str = "vulpex-slurl";
 /// The project's links. Empty: not configured yet.
 pub mod links {
     /// The public source code, which the GPL asks a build to point to.
-    pub const SOURCE: &str = "";
+    pub const SOURCE: &str = "https://github.com/Enyavelanna/Vulpex-viewer";
     /// The page listing the published releases; a release's notes are at
     /// `<RELEASES>/tag/<tag>`.
     pub const RELEASES: &str = "";
-    /// Where players report a bug in the browser.
-    pub const NEW_ISSUE: &str = "";
+    /// Where players report a bug in the browser: Vulpex's own form
+    /// (`.github/ISSUE_TEMPLATE/vulpex_bug.yml`). The page listing the forms
+    /// would offer Aurora's too.
+    pub const NEW_ISSUE: &str = "https://github.com/Enyavelanna/Vulpex-viewer/issues/new?template=vulpex_bug.yml";
     /// The players' guide.
     pub const WIKI: &str = "";
     /// The community Discord invite: where bug and crash reports go.
     pub const DISCORD: &str = "";
     /// The project's website.
-    pub const WEBSITE: &str = "";
+    pub const WEBSITE: &str = "https://vulpex.krssystems.xyz";
     /// The privacy policy.
-    pub const PRIVACY_POLICY: &str = "";
+    pub const PRIVACY_POLICY: &str = "https://vulpex.krssystems.xyz/#/privacy";
     /// The login screen's news: a folder of `<language>.md` files.
     pub const NEWS_FEED: &str = "";
     /// The repository's raw files, under which a test news folder
@@ -126,7 +128,7 @@ pub mod updates {
 /// Crash and bug reports. Aurora files them on its own GitHub through its
 /// GitHub App: never for Vulpex. The crash window copies the report instead,
 /// for the player to paste where the Vulpex team reads it
-/// ([`links::DISCORD`]).
+/// ([`links::NEW_ISSUE`], or [`links::DISCORD`]).
 pub mod reports {
     pub const GITHUB: bool = false;
 }

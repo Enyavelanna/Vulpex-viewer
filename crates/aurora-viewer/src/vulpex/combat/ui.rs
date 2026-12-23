@@ -1,10 +1,28 @@
-//! Aurora views of death confirmations; rendering never waits for name resolution.
+//! What Combat draws over the world: the kill marker, the feed, the medal
+//! banner and the scoreboard. Rendering never waits for name resolution.
 use super::{Settings, State};
 use crate::{theme::Palette, world::World};
 use aurora_i18n::tr;
 use egui::{Align2, Stroke, vec2};
 use std::{collections::HashMap, time::Instant};
 use uuid::Uuid;
+/// The kill marker around `center`, `age` seconds after the kill: it fades
+/// out. False once it is gone.
+pub(crate) fn kill_marker(painter: &egui::Painter, center: egui::Pos2, cfg: &Settings, age: f32) -> bool {
+    let duration = cfg.marker_seconds.clamp(0.05, 2.0);
+    if age >= duration {
+        return false;
+    }
+    let [r, g, b, a] = cfg.marker_color;
+    let alpha = f32::from(a) * cfg.marker_opacity.clamp(0.0, 1.0) * (1.0 - age / duration);
+    let c = egui::Color32::from_rgba_unmultiplied(r, g, b, alpha as u8);
+    let size = cfg.marker_size.clamp(4.0, 80.0);
+    for v in [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0)] {
+        painter.line_segment([center + v * size * 0.25, center + v * size * 0.5], Stroke::new(2.0, c));
+    }
+    true
+}
+
 /// The kill feed and the medal banner over the world. True when a saved
 /// setting changed (the feed dragged to a new place).
 pub(crate) fn overlays(
@@ -31,26 +49,9 @@ pub(crate) fn overlays(
     ));
     if cfg.killmarker
         && let Some(at) = state.last_kill
+        && kill_marker(&painter, rect.center(), cfg, now.saturating_duration_since(at).as_secs_f32())
     {
-        let age = now.saturating_duration_since(at).as_secs_f32();
-        let duration = cfg.marker_seconds.clamp(0.05, 2.0);
-        if age < duration {
-            let [r, g, b, a] = cfg.marker_color;
-            let c = egui::Color32::from_rgba_unmultiplied(
-                r,
-                g,
-                b,
-                (a as f32 * cfg.marker_opacity.clamp(0.0, 1.0) * (1.0 - age / duration)) as u8,
-            );
-            let size = cfg.marker_size.clamp(4.0, 80.0);
-            for v in [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0)] {
-                painter.line_segment(
-                    [rect.center() + v * size * 0.25, rect.center() + v * size * 0.5],
-                    Stroke::new(2.0, c),
-                );
-            }
-            ctx.request_repaint();
-        }
+        ctx.request_repaint();
     }
     let bar = super::hp_bar::show(ctx, p, world, &cfg.hp_bar, &mut state.hp_bar, mouselook, now);
     if let Some(position) = bar.position {
@@ -114,7 +115,7 @@ pub(crate) fn overlays(
                         let texture = cfg
                             .medal_textures
                             .get(award.slot())
-                            .and_then(|s| Uuid::parse_str(s).ok())
+                            .and_then(|s| super::asset_id(s).id())
                             .and_then(|id| images.get(&id));
                         let (medal_rect, _) = ui.allocate_exact_size(egui::Vec2::splat(104.0 * scale), egui::Sense::hover());
                         if let Some(texture) = texture {

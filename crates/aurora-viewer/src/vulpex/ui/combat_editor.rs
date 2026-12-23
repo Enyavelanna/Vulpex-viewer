@@ -11,13 +11,16 @@ use crate::ui::{
     widgets,
 };
 use crate::{
-    combat::tactical::{Dash, Ground, Layer, MAX_LAYERS, MapView, Marker, Settings, Shape, Snapshot, Style},
+    combat::{
+        sets::SetFile,
+        tactical::{Dash, Ground, Layer, MAX_LAYERS, MAX_MARKERS, MAX_NAME, MapView, Marker, Settings, Shape, Snapshot, Style, fit_name},
+    },
     theme::Palette,
     world::World,
 };
 use aurora_i18n::tr;
 use egui::{Key, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf, sync::mpsc};
 use uuid::Uuid;
 
 /// The colours offered for a marker, besides the picker.
@@ -294,7 +297,6 @@ pub(crate) struct Editor {
     snap_grid: bool,
     snap_objects: bool,
     spacing: f64,
-    clipboard: Vec<Marker>,
     identity: Option<(crate::combat::sets::RegionKey, Option<Uuid>)>,
     /// The state before the change being made, pushed to the history once
     /// the change has rested.
@@ -322,6 +324,8 @@ pub(crate) struct Editor {
     file_with_view: bool,
     /// What the last file action said, and whether it worked.
     file_note: Option<(String, bool)>,
+    /// A set being written or read on a worker, its dialog included.
+    file_job: Option<mpsc::Receiver<FileDone>>,
     /// The pointer on the map, in global metres.
     cursor: Option<[f64; 2]>,
 }
@@ -343,7 +347,6 @@ impl Default for Editor {
             snap_grid: false,
             snap_objects: true,
             spacing: 8.0,
-            clipboard: Vec::new(),
             identity: None,
             pending: None,
             last_change: 0.0,
@@ -361,6 +364,7 @@ impl Default for Editor {
             export_transparent: false,
             file_with_view: true,
             file_note: None,
+            file_job: None,
             cursor: None,
         }
     }
@@ -416,9 +420,21 @@ fn select_none(cfg: &mut Settings) {
     }
 }
 
-/// Markers that can be touched: on a visible, unlocked layer.
+/// Markers that can be touched: neither hidden nor locked, on a layer that
+/// is neither.
 fn editable(cfg: &Settings, m: &Marker) -> bool {
-    cfg.shown(m) && !cfg.frozen(m)
+    editable_on(&cfg.layers, m)
+}
+
+/// `editable`, for a loop that holds the markers.
+fn editable_on(layers: &[Layer], m: &Marker) -> bool {
+    layers.get(usize::from(m.style.layer)).is_none_or(|l| l.visible && !l.locked) && !m.style.hidden && !m.style.locked
+}
+
+/// Removes the selected markers, but those hidden or locked.
+fn remove_selected(cfg: &mut Settings) {
+    let layers = &cfg.layers;
+    cfg.markers.retain(|m| !(m.selected && editable_on(layers, m)));
 }
 
 /// A marker with the pen's look, on the active layer.
@@ -463,15 +479,6 @@ fn simplify(points: &[[f64; 3]], epsilon: f64) -> Vec<[f64; 3]> {
     }
 }
 
-/// A round length for the scale bar.
-fn nice_length(max_metres: f64) -> f64 {
-    [1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 250.0]
-        .into_iter()
-        .rev()
-        .find(|v| *v <= max_metres)
-        .unwrap_or(1.0)
-}
-
 impl Editor {
     /// Closes the change being made: it becomes one undo step.
     fn flush(&mut self, cfg: &mut Settings) {
@@ -481,6 +488,8 @@ impl Editor {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, cfg: &mut Settings, world: &World) {
+        // even closed: the dialog may outlive the window
+        self.poll_file_job(cfg);
         if !self.open {
             return;
         }
@@ -562,9 +571,6 @@ impl Editor {
             cfg.layers = Layer::defaults();
         }
         self.layer = self.layer.min(cfg.layers.len() - 1);
-        if self.pen.fill == 0 && self.pen.width == 0.0 {
-            self.pen = Pen::default();
-        }
 
         // the viewer's own keys (walking) must not pick tools: only with the
         // pointer on the editor, or its window holding the keyboard
@@ -600,6 +606,7 @@ impl Editor {
         let (command, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
         let pressed = |ui: &egui::Ui, key: Key| ui.input(|i| i.key_pressed(key));
         let mut moved = false;
+        self.clipboard_keys(ui, cfg);
         if command {
             if pressed(ui, Key::Z) && !shift || pressed(ui, Key::Y) {
                 let redo = pressed(ui, Key::Y);
@@ -610,18 +617,10 @@ impl Editor {
                 moved = cfg.redo();
             } else if pressed(ui, Key::D) {
                 self.duplicate(cfg, None);
-            } else if pressed(ui, Key::C) || pressed(ui, Key::X) {
-                self.clipboard = selected(cfg).into_iter().map(|i| cfg.markers[i].clone()).collect();
-                if pressed(ui, Key::X) {
-                    cfg.markers.retain(|m| !m.selected);
-                }
-            } else if pressed(ui, Key::V) && !self.clipboard.is_empty() {
-                let at = self.cursor;
-                let clip = self.clipboard.clone();
-                self.paste(cfg, clip, at);
             } else if pressed(ui, Key::A) {
+                let layers = &cfg.layers;
                 for m in &mut cfg.markers {
-                    m.selected = cfg.layers.get(usize::from(m.style.layer)).is_none_or(|l| l.visible && !l.locked);
+                    m.selected = editable_on(layers, m);
                 }
             }
             return moved;
@@ -646,13 +645,7 @@ impl Editor {
         if pressed(ui, Key::Backspace) && !self.draft.is_empty() {
             self.draft.pop();
         } else if pressed(ui, Key::Delete) || pressed(ui, Key::Backspace) {
-            let editable_ids: BTreeSet<Uuid> = cfg
-                .markers
-                .iter()
-                .filter(|m| m.selected && editable(cfg, m))
-                .map(|m| m.id)
-                .collect();
-            cfg.markers.retain(|m| !editable_ids.contains(&m.id));
+            remove_selected(cfg);
         }
         if pressed(ui, Key::Enter) {
             self.finish_draft(cfg);
@@ -681,6 +674,41 @@ impl Editor {
             }
         }
         moved
+    }
+
+    /// Copy, cut and paste. egui-winit turns their keys into these events and
+    /// consumes the key presses, which never reach `key_pressed`. The markers
+    /// travel as the text of a set file, so they can be pasted into another
+    /// set, or sent to someone and pasted there.
+    fn clipboard_keys(&mut self, ui: &mut egui::Ui, cfg: &mut Settings) {
+        let mut asked = Vec::new();
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                let ours = matches!(event, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_));
+                if ours {
+                    asked.push(event.clone());
+                }
+                !ours
+            });
+        });
+        for event in asked {
+            match event {
+                egui::Event::Copy | egui::Event::Cut => {
+                    if let Some(text) = copied(cfg) {
+                        ui.ctx().copy_text(text);
+                        if event == egui::Event::Cut {
+                            remove_selected(cfg);
+                        }
+                    }
+                }
+                egui::Event::Paste(text) => {
+                    if let Some(set) = SetFile::from_bytes(text.as_bytes()) {
+                        self.paste(cfg, set.markers, self.cursor);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn take_export(&mut self) -> Option<ExportJob> {
@@ -731,12 +759,15 @@ impl Editor {
             _ => (self.spacing, -self.spacing),
         };
         select_none(cfg);
+        let top = cfg.layers.len().saturating_sub(1);
         for mut m in markers {
-            if cfg.markers.len() >= 256 {
+            if cfg.markers.len() >= MAX_MARKERS {
                 break;
             }
             m.id = Uuid::new_v4();
             m.selected = true;
+            // copied from a set with more layers than this one
+            m.style.layer = usize::from(m.style.layer).min(top) as u8;
             annotate::translate(&mut m, dx, dy);
             cfg.markers.push(m);
         }
@@ -799,9 +830,6 @@ impl Editor {
             }
             widgets::checkbox(ui, p, &mut self.snap_grid, tr!("combat-editor-snap"));
             widgets::checkbox(ui, p, &mut self.snap_objects, tr!("combat-editor-snap-objects"));
-            if self.spacing < 1.0 {
-                self.spacing = 8.0;
-            }
             ui.add(egui::DragValue::new(&mut self.spacing).range(1.0..=64.0).suffix(" m"));
         });
         moved
@@ -1057,12 +1085,10 @@ impl Editor {
             Tool::Pin | Tool::Text => {
                 if draw_click && let Some(at) = press_at {
                     let g = snap(self, cfg, at, None);
-                    if cfg.markers.len() < 256 {
+                    if cfg.markers.len() < MAX_MARKERS {
                         let mut m = if self.tool == Tool::Pin {
-                            let badge = cfg.next_badge();
-                            let name = String::new();
-                            let mut m = fresh(cfg, &self.pen, self.layer, Shape::Pin, name, g);
-                            m.style.badge = badge;
+                            let mut m = fresh(cfg, &self.pen, self.layer, Shape::Pin, String::new(), g);
+                            m.style.badge = cfg.next_badge();
                             m.style.icon = self.pen.icon.to_owned();
                             m
                         } else {
@@ -1138,7 +1164,7 @@ impl Editor {
             clip.circle_filled(at, 2.5, p.teal);
         }
         // scale bar
-        let metres = nice_length(f64::from(canvas.width() * 0.2 / ppm));
+        let metres = annotate::nice_length(f64::from(canvas.width() * 0.2 / ppm));
         let bar = canvas.left_bottom() + vec2(12.0, -14.0);
         let length = metres as f32 * ppm;
         clip.line_segment([bar, bar + vec2(length, 0.0)], Stroke::new(2.0, p.ink));
@@ -1298,9 +1324,8 @@ impl Editor {
                 Drag::Handle { handle, original } => {
                     let (handle, original) = (*handle, original.clone());
                     let now = snap(self, cfg, map.rect.clamp(at), Some(original.id));
-                    let keep_square = shift;
                     if let Some(m) = cfg.markers.iter_mut().find(|m| m.id == original.id) {
-                        annotate::drag_handle(m, &original, handle, [now[0], now[1]], keep_square, shift);
+                        annotate::drag_handle(m, &original, handle, [now[0], now[1]], shift, shift);
                     }
                 }
                 Drag::Label { original, start } => {
@@ -1311,8 +1336,7 @@ impl Editor {
                         m.style.label_dy = (f64::from(original.style.label_dy) + g[1] - start[1]).clamp(-512.0, 512.0) as f32;
                     }
                 }
-                Drag::Band { .. } => {}
-                _ => {}
+                Drag::Band { .. } | Drag::Draw { .. } | Drag::None => {}
             }
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) {
@@ -1343,7 +1367,7 @@ impl Editor {
 
     /// A point, with no name: the circle tool's click.
     fn place_point(&mut self, cfg: &mut Settings, at: [f64; 3]) {
-        if cfg.markers.len() >= 256 {
+        if cfg.markers.len() >= MAX_MARKERS {
             return;
         }
         let mut m = fresh(cfg, &self.pen, self.layer, Shape::Point, String::new(), at);
@@ -1354,7 +1378,7 @@ impl Editor {
 
     /// A shape dragged out on the canvas becomes a marker.
     fn finish_drag_shape(&mut self, cfg: &mut Settings, start: [f64; 3], end: [f64; 3], square: bool) {
-        if cfg.markers.len() >= 256 {
+        if cfg.markers.len() >= MAX_MARKERS {
             self.draft.clear();
             return;
         }
@@ -1407,7 +1431,7 @@ impl Editor {
             return;
         }
         let enough = if polygon { 3 } else { 2 };
-        if self.draft.len() >= enough && cfg.markers.len() < 256 {
+        if self.draft.len() >= enough && cfg.markers.len() < MAX_MARKERS {
             let shape = if polygon { Shape::Polygon } else { Shape::Route };
             let mut m = fresh(cfg, &self.pen, self.layer, shape, String::new(), self.draft[0]);
             m.path = self.draft.clone();
@@ -1639,10 +1663,13 @@ impl Editor {
         if single {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut edited.name)
-                    .char_limit(128)
+                    .char_limit(MAX_NAME)
                     .hint_text(tr!("combat-editor-name-hint"))
                     .desired_width(f32::INFINITY),
             );
+            if response.changed() {
+                fit_name(&mut edited.name);
+            }
             if self.focus_name {
                 response.request_focus();
                 self.focus_name = false;
@@ -1757,7 +1784,7 @@ impl Editor {
             )
             .clicked()
             {
-                cfg.markers.retain(|m| !(m.selected && editable_ref(&cfg.layers, m)));
+                remove_selected(cfg);
             }
         });
     }
@@ -2007,18 +2034,7 @@ impl Editor {
             move_in_layer(cfg, id, up);
         }
         if let Some(index) = remove {
-            cfg.layers.remove(index);
-            self.collapsed.clear();
-            for m in &mut cfg.markers {
-                let layer = usize::from(m.style.layer);
-                m.style.layer = if layer == index {
-                    0
-                } else if layer > index {
-                    (layer - 1) as u8
-                } else {
-                    m.style.layer
-                };
-            }
+            self.remove_layer(cfg, index);
         }
         ui.add_space(6.0);
         if cfg.layers.len() < MAX_LAYERS
@@ -2036,6 +2052,24 @@ impl Editor {
                 name: format!("{} {}", tr!("combat-editor-layer"), cfg.layers.len() + 1),
                 ..Layer::default()
             });
+        }
+    }
+
+    /// Takes a layer out: its markers go to the first one, and the layers
+    /// above it, the active one included, step down.
+    fn remove_layer(&mut self, cfg: &mut Settings, index: usize) {
+        cfg.layers.remove(index);
+        self.collapsed.clear();
+        if self.layer > index {
+            self.layer -= 1;
+        }
+        for m in &mut cfg.markers {
+            let layer = usize::from(m.style.layer);
+            if layer == index {
+                m.style.layer = 0;
+            } else if layer > index {
+                m.style.layer -= 1;
+            }
         }
     }
 
@@ -2099,10 +2133,13 @@ impl Editor {
         if self.renaming == Some(id) {
             let field = ui_in.add(
                 egui::TextEdit::singleline(&mut m.name)
-                    .char_limit(128)
+                    .char_limit(MAX_NAME)
                     .hint_text(tr!("combat-editor-name-hint"))
                     .desired_width(ui_in.available_width()),
             );
+            if field.changed() {
+                fit_name(&mut m.name);
+            }
             if self.focus_rename {
                 field.request_focus();
                 self.focus_rename = false;
@@ -2294,29 +2331,14 @@ impl Editor {
             tr!("combat-editor-file-with-view-help"),
         );
         ui.horizontal_wrapped(|ui| {
-            if widgets::action_button(
-                ui,
-                p,
-                "file-export",
-                tr!("combat-editor-export-set"),
-                widgets::ActionKind::Flat,
-                vec2(0.0, 28.0),
-            )
-            .clicked()
-            {
-                self.file_note = Some(export_set_file(cfg, self.file_with_view));
+            let free = self.file_job.is_none();
+            let size = vec2(0.0, 28.0);
+            let flat = widgets::ActionKind::Flat;
+            if widgets::action_button_if(ui, p, "file-export", tr!("combat-editor-export-set"), flat, size, free).clicked() {
+                self.export_set(ui.ctx(), cfg);
             }
-            if widgets::action_button(
-                ui,
-                p,
-                "file-import",
-                tr!("combat-editor-import-set"),
-                widgets::ActionKind::Flat,
-                vec2(0.0, 28.0),
-            )
-            .clicked()
-            {
-                self.file_note = import_set_file(cfg);
+            if widgets::action_button_if(ui, p, "file-import", tr!("combat-editor-import-set"), flat, size, free).clicked() {
+                self.start_file_job(ui.ctx(), import_set_file);
             }
         });
         if let Some((text, ok)) = &self.file_note {
@@ -2326,58 +2348,124 @@ impl Editor {
     }
 }
 
-/// Writes the active set to a file the person picks.
-fn export_set_file(cfg: &Settings, with_view: bool) -> (String, bool) {
-    let name = cfg.active_set_name();
-    let mut file = crate::combat::sets::SetFile::new(name.clone(), cfg.layers.clone(), cfg.markers.clone());
-    if with_view {
-        file.view = Some(cfg.map_view);
+/// The selected markers as the text of a set file, for the clipboard; None
+/// with nothing selected.
+fn copied(cfg: &Settings) -> Option<String> {
+    let picked: Vec<Marker> = cfg.markers.iter().filter(|m| m.selected).cloned().collect();
+    if picked.is_empty() {
+        return None;
     }
-    let Ok(bytes) = file.to_file_bytes() else {
-        return (tr!("combat-editor-file-failed").to_owned(), false);
-    };
-    let stem = if name.is_empty() {
-        tr!("tactical-set-default").to_owned()
-    } else {
-        name
-    };
-    let stem = crate::combat::export::file_stem(&stem);
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(tr!("combat-editor-export-set"))
-        .set_file_name(format!("{stem}.json"))
-        .add_filter("Vulpex marker set", &["json"])
-        .save_file()
-    else {
-        return (String::new(), true);
-    };
-    match std::fs::write(&path, bytes) {
-        Ok(()) => (tr!("combat-editor-file-saved", name = path.display().to_string()).to_owned(), true),
-        Err(_) => (tr!("combat-editor-file-failed").to_owned(), false),
-    }
+    let bytes = SetFile::new(String::new(), cfg.layers.clone(), picked).to_bytes().ok()?;
+    String::from_utf8(bytes).ok()
 }
 
-/// Reads a set from a file the person picks, as a new set of this region.
-fn import_set_file(cfg: &mut Settings) -> Option<(String, bool)> {
-    let path = rfd::FileDialog::new()
-        .set_title(tr!("combat-editor-import-set"))
-        .add_filter("Vulpex marker set", &["json"])
-        .pick_file()?;
-    let read = std::fs::metadata(&path)
-        .ok()
-        .filter(|m| m.len() <= 1_000_000)
-        .and_then(|_| std::fs::read(&path).ok())
-        .and_then(|bytes| crate::combat::sets::SetFile::from_bytes(&bytes));
-    Some(match read {
-        Some(file) => {
-            let name = file.name.clone();
-            if cfg.import_set(file) {
-                (tr!("combat-editor-file-imported", name = name).to_owned(), true)
-            } else {
-                (tr!("tactical-set-region-required").to_owned(), false)
+/// How a set's file dialog ended.
+enum FileDone {
+    Saved(PathBuf),
+    Read(Box<SetFile>),
+    /// The file could not be written.
+    Failed,
+    /// The file picked is not a marker set.
+    Unreadable,
+    Cancelled,
+}
+
+/// The dialog for a marker set's file.
+fn set_dialog(title: &str) -> rfd::FileDialog {
+    rfd::FileDialog::new().set_title(title).add_filter("Vulpex marker set", &["json"])
+}
+
+/// Asks for a file and reads a set from it. Runs on the file worker.
+fn import_set_file() -> FileDone {
+    let Some(path) = set_dialog(tr!("combat-editor-import-set")).pick_file() else {
+        return FileDone::Cancelled;
+    };
+    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= crate::combat::sets::SET_BYTES as u64);
+    let read = small.then(|| std::fs::read(&path)).and_then(|bytes| match bytes {
+        Ok(bytes) => SetFile::from_bytes(&bytes),
+        Err(e) => {
+            log::warn!("marker set: cannot read the file: {e}");
+            None
+        }
+    });
+    read.map_or(FileDone::Unreadable, |set| FileDone::Read(Box::new(set)))
+}
+
+impl Editor {
+    /// Writes the active set, as it stands now, to a file the person picks.
+    fn export_set(&mut self, ctx: &egui::Context, cfg: &Settings) {
+        let name = cfg.active_set_name();
+        let mut file = SetFile::new(name.clone(), cfg.layers.clone(), cfg.markers.clone());
+        if self.file_with_view {
+            file.view = Some(cfg.map_view);
+        }
+        let Ok(bytes) = file.to_file_bytes() else {
+            self.file_note = Some((tr!("combat-editor-file-failed").to_owned(), false));
+            return;
+        };
+        let stem = if name.is_empty() { tr!("tactical-set-default") } else { &name };
+        let stem = crate::combat::export::file_stem(stem);
+        self.start_file_job(ctx, move || {
+            let dialog = set_dialog(tr!("combat-editor-export-set")).set_file_name(format!("{stem}.json"));
+            let Some(path) = dialog.save_file() else {
+                return FileDone::Cancelled;
+            };
+            match crate::atomic_file::write(&path, &bytes) {
+                Ok(()) => FileDone::Saved(path),
+                Err(e) => {
+                    log::warn!("marker set: cannot write the file: {e}");
+                    FileDone::Failed
+                }
+            }
+        });
+    }
+
+    /// Runs a file dialog and what follows it on a worker, one at a time: the
+    /// frame loop never waits for the person nor for the disk.
+    fn start_file_job(&mut self, ctx: &egui::Context, work: impl FnOnce() -> FileDone + Send + 'static) {
+        self.file_note = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("vulpex-marker-file".into()).spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.file_job = Some(rx),
+            Err(e) => {
+                log::warn!("marker set: cannot start the file worker: {e}");
+                self.file_note = Some((tr!("combat-editor-file-failed").to_owned(), false));
             }
         }
-        None => (tr!("combat-editor-file-unreadable").to_owned(), false),
-    })
+    }
+
+    /// Takes the file worker's word; a set it read becomes a new set of this
+    /// region.
+    fn poll_file_job(&mut self, cfg: &mut Settings) {
+        let Some(job) = &self.file_job else {
+            return;
+        };
+        let done = match job.try_recv() {
+            Ok(done) => done,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => FileDone::Failed,
+        };
+        self.file_job = None;
+        self.file_note = match done {
+            FileDone::Cancelled => None,
+            FileDone::Saved(path) => Some((tr!("combat-editor-file-saved", name = path.display().to_string()).to_owned(), true)),
+            FileDone::Read(set) => {
+                let name = set.name.clone();
+                Some(if cfg.import_set(*set) {
+                    (tr!("combat-editor-file-imported", name = name).to_owned(), true)
+                } else {
+                    (tr!("tactical-set-region-required").to_owned(), false)
+                })
+            }
+            FileDone::Failed => Some((tr!("combat-editor-file-failed").to_owned(), false)),
+            FileDone::Unreadable => Some((tr!("combat-editor-file-unreadable").to_owned(), false)),
+        };
+    }
 }
 
 /// A label and a number to drag, in metres.
@@ -2385,10 +2473,6 @@ fn drag_row(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::Ra
     cards::field_row(ui, label, "", |ui| {
         ui.add(egui::DragValue::new(value).range(range).suffix(suffix).speed(0.1)).changed()
     })
-}
-
-fn editable_ref(layers: &[Layer], m: &Marker) -> bool {
-    layers.get(usize::from(m.style.layer)).is_none_or(|l| l.visible && !l.locked) && !m.style.hidden && !m.style.locked
 }
 
 /// The icon of a marker's shape, for the layer list.
@@ -2475,13 +2559,6 @@ mod tests {
         assert_eq!(simplify(&line, 0.1).len(), 2);
         let bend: Vec<[f64; 3]> = (0..=10).map(|i| [f64::from(i.min(5)), f64::from((i - 5).max(0)), 0.0]).collect();
         assert_eq!(simplify(&bend, 0.1).len(), 3);
-    }
-
-    #[test]
-    fn the_scale_bar_takes_a_round_length() {
-        assert_eq!(nice_length(37.0), 25.0);
-        assert_eq!(nice_length(0.4), 1.0);
-        assert_eq!(nice_length(900.0), 250.0);
     }
 
     #[test]
@@ -2669,9 +2746,9 @@ mod tests {
         assert_ne!(cfg.markers[0].id, cfg.markers[1].id);
         assert_eq!(selected(&cfg), vec![1], "the copy is the selection");
         assert!((cfg.markers[1].position[0] - 10.0 - editor.spacing).abs() < 1e-9);
-        cfg.markers = (0..256).map(|_| zone(Shape::Pin, "pin")).collect();
+        cfg.markers = (0..MAX_MARKERS).map(|_| zone(Shape::Pin, "pin")).collect();
         editor.paste(&mut cfg, vec![a], None);
-        assert_eq!(cfg.markers.len(), 256);
+        assert_eq!(cfg.markers.len(), MAX_MARKERS);
     }
 
     #[test]
@@ -2682,19 +2759,13 @@ mod tests {
             m.style.layer = layer;
             cfg.markers.push(m);
         }
-        // what the layers tab does for a removed layer 1
-        let index = 1usize;
-        cfg.layers.remove(index);
-        for m in &mut cfg.markers {
-            let layer = usize::from(m.style.layer);
-            m.style.layer = if layer == index {
-                0
-            } else if layer > index {
-                (layer - 1) as u8
-            } else {
-                m.style.layer
-            };
-        }
+        let mut editor = Editor {
+            layer: 2,
+            ..Editor::default()
+        };
+        editor.remove_layer(&mut cfg, 1);
+        assert_eq!(cfg.layers.len(), 2);
+        assert_eq!(editor.layer, 1, "the active layer is still the same one");
         assert_eq!(cfg.markers.iter().map(|m| m.style.layer).collect::<Vec<_>>(), vec![0, 0, 1]);
     }
 
@@ -2790,6 +2861,93 @@ mod tests {
         cfg.markers[0].style.hidden = true;
         editor.select_press(&mut cfg, &map, map.at(100.0, 100.0), false, false, 0.0);
         assert!(selected(&cfg).is_empty(), "a hidden marker is not picked");
-        assert!(!editable_ref(&cfg.layers, &cfg.markers[0]));
+        cfg.markers[0].selected = true;
+        remove_selected(&mut cfg);
+        assert_eq!(cfg.markers.len(), 1, "nor removed while hidden");
+        cfg.markers[0].style.hidden = false;
+        remove_selected(&mut cfg);
+        assert!(cfg.markers.is_empty());
+    }
+
+    /// Runs the clipboard keys for one frame, as egui-winit reports them, and
+    /// gives what was put on the clipboard.
+    fn clipboard_frame(editor: &mut Editor, cfg: &mut Settings, event: egui::Event) -> Option<String> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![event],
+            ..Default::default()
+        };
+        let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| editor.clipboard_keys(ui, cfg)));
+        output.platform_output.commands.into_iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn markers_are_copied_cut_and_pasted_with_the_keys() {
+        let mut cfg = Settings::default();
+        let mut editor = Editor::default();
+        let mut pin = zone(Shape::Pin, "Spawn");
+        pin.position = [10.0, 10.0, 0.0];
+        pin.selected = true;
+        pin.style.layer = 2;
+        let id = pin.id;
+        cfg.markers = vec![pin, zone(Shape::Pin, "left alone")];
+        let text = clipboard_frame(&mut editor, &mut cfg, egui::Event::Copy).expect("copied");
+        assert_eq!(cfg.markers.len(), 2);
+        assert_eq!(
+            clipboard_frame(&mut editor, &mut cfg, egui::Event::Cut).as_deref(),
+            Some(text.as_str())
+        );
+        assert_eq!(cfg.markers.len(), 1, "cut takes the selection only");
+        // pasted into a set with a single layer
+        cfg.layers.truncate(1);
+        clipboard_frame(&mut editor, &mut cfg, egui::Event::Paste(text));
+        let pasted = &cfg.markers[1];
+        assert_eq!((pasted.name.as_str(), pasted.style.layer, pasted.selected), ("Spawn", 0, true));
+        assert_ne!(pasted.id, id);
+        // any other text is left alone
+        clipboard_frame(&mut editor, &mut cfg, egui::Event::Paste("hello".into()));
+        assert_eq!(cfg.markers.len(), 2);
+    }
+
+    #[test]
+    fn a_locked_marker_survives_a_cut() {
+        let mut cfg = Settings::default();
+        let mut pin = zone(Shape::Pin, "kept");
+        pin.selected = true;
+        pin.style.locked = true;
+        cfg.markers = vec![pin];
+        assert!(clipboard_frame(&mut Editor::default(), &mut cfg, egui::Event::Cut).is_some());
+        assert_eq!(cfg.markers.len(), 1);
+    }
+
+    #[test]
+    fn a_set_read_by_the_worker_becomes_a_set_of_the_region() {
+        let mut cfg = Settings::default();
+        let mut editor = Editor::default();
+        let deliver = |editor: &mut Editor, cfg: &mut Settings, done| {
+            let (tx, rx) = mpsc::channel();
+            editor.file_job = Some(rx);
+            editor.poll_file_job(cfg);
+            assert!(editor.file_job.is_some(), "still waiting for the person");
+            tx.send(done).expect("the editor listens");
+            editor.poll_file_job(cfg);
+            assert!(editor.file_job.is_none());
+        };
+        let set = || Box::new(SetFile::new("Attack".into(), Vec::new(), vec![zone(Shape::Pin, "a")]));
+        deliver(&mut editor, &mut cfg, FileDone::Read(set()));
+        assert!(editor.file_note.as_ref().is_some_and(|(_, ok)| !ok), "no region to hold it");
+        let key = crate::combat::sets::RegionKey {
+            grid: "grid".into(),
+            region: 1,
+        };
+        cfg.enter_region(key, "Region");
+        deliver(&mut editor, &mut cfg, FileDone::Read(set()));
+        assert!(editor.file_note.as_ref().is_some_and(|(_, ok)| *ok));
+        assert_eq!((cfg.active_set_name().as_str(), cfg.markers.len()), ("Attack", 1));
+        deliver(&mut editor, &mut cfg, FileDone::Cancelled);
+        assert!(editor.file_note.is_none());
     }
 }

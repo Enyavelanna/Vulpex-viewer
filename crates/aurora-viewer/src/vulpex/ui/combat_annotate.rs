@@ -97,10 +97,7 @@ pub(crate) fn outline(m: &Marker) -> Vec<[f64; 2]> {
 /// The points a line-like marker runs through.
 pub(crate) fn polyline(m: &Marker) -> Vec<[f64; 2]> {
     match m.shape() {
-        Shape::Line | Shape::Arrow => m.end.into_iter().fold(vec![[m.position[0], m.position[1]]], |mut v, e| {
-            v.push([e[0], e[1]]);
-            v
-        }),
+        Shape::Line | Shape::Arrow => std::iter::once(m.position).chain(m.end).map(|p| [p[0], p[1]]).collect(),
         Shape::Route | Shape::Freehand => m.path.iter().map(|p| [p[0], p[1]]).collect(),
         _ => Vec::new(),
     }
@@ -243,11 +240,11 @@ fn contrast(c: Color32) -> Color32 {
     }
 }
 
-/// The colour of a marker's name: the interface's default ink, light, under
+/// The colour of a marker's name: the interface's ink (Chalk), light, under
 /// the halo of `halo_text`. A name in its marker's own colour sat on that
 /// marker's fill and could not be read (a red name on a red zone: 1.3:1).
 /// A text marker keeps its colour: there the words are the marker.
-pub(crate) const NAME_INK: [u8; 3] = [232, 237, 251];
+pub(crate) const NAME_INK: [u8; 3] = [250, 245, 239];
 
 /// Text with a dark halo, readable on any map.
 pub(crate) fn halo_text(painter: &Painter, pos: Pos2, align: egui::Align2, text: &str, size: f32, color: Color32) {
@@ -577,12 +574,9 @@ pub(crate) fn pick_score(proj: &dyn Project, m: &Marker, p: Pos2) -> Option<f32>
         }
         Shape::Point => (at.distance(p) <= 12.0).then(|| at.distance(p)),
         Shape::Pin => (at.distance(p) <= PIN + 3.0).then(|| at.distance(p)),
-        Shape::Text => {
-            let w = m.name.chars().count() as f32 * m.style.text_size * 0.58 + 8.0;
-            Rect::from_center_size(at, vec2(w, m.style.text_size + 8.0))
-                .contains(p)
-                .then_some(0.5)
-        }
+        Shape::Text => text_box(at, egui::Align2::CENTER_CENTER, &m.name, m.style.text_size)
+            .contains(p)
+            .then_some(0.5),
     }
 }
 
@@ -625,7 +619,10 @@ pub(crate) fn handles(proj: &dyn Project, m: &Marker) -> Vec<(Handle, Pos2)> {
         }
         Shape::Line | Shape::Arrow => {
             let Some(e) = m.end else { return Vec::new() };
-            vec![(Handle::Start, at_pos(proj, m)), (Handle::End, proj.at(e[0], e[1]))]
+            vec![
+                (Handle::Start, proj.at(m.position[0], m.position[1])),
+                (Handle::End, proj.at(e[0], e[1])),
+            ]
         }
         Shape::Polygon | Shape::Route => {
             let pts = if m.shape() == Shape::Polygon { outline(m) } else { polyline(m) };
@@ -643,10 +640,6 @@ pub(crate) fn handles(proj: &dyn Project, m: &Marker) -> Vec<(Handle, Pos2)> {
         }
         _ => Vec::new(),
     }
-}
-
-fn at_pos(proj: &dyn Project, m: &Marker) -> Pos2 {
-    proj.at(m.position[0], m.position[1])
 }
 
 /// The handle under the pointer, if any.
@@ -685,8 +678,7 @@ pub(crate) fn drag_handle(m: &mut Marker, original: &Marker, handle: Handle, w: 
             // the diagonal from the fixed corner, in the rectangle's own frame
             let mut u = rotate([w[0] - fixed[0], w[1] - fixed[1]], -angle);
             // a square stays one only while Shift is held: it is a rectangle again after
-            let square = keep_square;
-            if square {
+            if keep_square {
                 let side = u[0].abs().max(u[1].abs());
                 u = [side * u[0].signum(), side * u[1].signum()];
             }
@@ -695,7 +687,7 @@ pub(crate) fn drag_handle(m: &mut Marker, original: &Marker, handle: Handle, w: 
             let z = original.position[2];
             m.position = [centre[0] - u[0] * 0.5, centre[1] - u[1] * 0.5, z];
             m.end = Some([centre[0] + u[0] * 0.5, centre[1] + u[1] * 0.5, z]);
-            m.shape = if square { Shape::Square } else { Shape::Rectangle };
+            m.shape = if keep_square { Shape::Square } else { Shape::Rectangle };
         }
         Handle::Rotate => {
             let c = rect_center(original);
@@ -725,6 +717,15 @@ pub(crate) fn drag_handle(m: &mut Marker, original: &Marker, handle: Handle, w: 
     }
 }
 
+/// A round length for the scale bar.
+pub(crate) fn nice_length(max_metres: f64) -> f64 {
+    [1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 250.0]
+        .into_iter()
+        .rev()
+        .find(|v| *v <= max_metres)
+        .unwrap_or(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,6 +748,13 @@ mod tests {
             color: [255, 0, 0, 255],
             ..Marker::default()
         }
+    }
+
+    #[test]
+    fn the_scale_bar_takes_a_round_length() {
+        assert_eq!(nice_length(37.0), 25.0);
+        assert_eq!(nice_length(0.4), 1.0);
+        assert_eq!(nice_length(900.0), 250.0);
     }
 
     #[test]

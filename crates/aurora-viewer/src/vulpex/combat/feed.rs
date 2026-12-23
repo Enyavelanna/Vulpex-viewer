@@ -150,7 +150,7 @@ pub(crate) fn sample() -> Vec<Entry> {
         Entry {
             killer_me: true,
             damage_type: Some(5),
-            weapon: Some("Aurora Carbine".to_owned()),
+            weapon: Some("Vulpex Carbine".to_owned()),
             awards: vec![Award::Double, Award::Revenge],
             ..plain(Some("You"), "Kira Moon", Outcome::Kill)
         },
@@ -392,7 +392,7 @@ fn lay(ui: &egui::Ui, p: &Palette, cfg: &Settings, e: &Entry, look: &Look) -> La
 }
 
 /// Draws the feed and returns what the person changed by dragging it. `rect` is the window,
-/// `life` how long a kill stays, `friendly` the colour of an friendly's name.
+/// `life` how long a kill stays, `friendly` the colour of a friendly resident's name.
 pub(crate) fn show(
     ctx: &egui::Context,
     p: &Palette,

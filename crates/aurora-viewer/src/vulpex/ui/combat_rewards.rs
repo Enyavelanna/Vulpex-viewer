@@ -2,14 +2,15 @@
 //! editor. The same presentation metadata drives the in-world medal banner.
 use crate::ui::{combat_cards, options, widgets};
 use crate::{
-    combat::awards::{Award, Family},
+    combat::{
+        asset_id,
+        award_notecard::NAME_LEN,
+        awards::{Award, Family},
+    },
     theme::Palette,
 };
 use aurora_i18n::tr;
 use egui::{Color32, RichText, Vec2};
-use uuid::Uuid;
-
-use crate::combat::award_notecard::NAME_LEN;
 
 pub(crate) fn accent(p: &Palette, award: Award) -> Color32 {
     match award.family() {
@@ -64,7 +65,7 @@ pub(crate) fn rule(award: Award) -> &'static str {
 }
 
 fn configured(value: &str) -> bool {
-    Uuid::parse_str(value).is_ok_and(|id| !id.is_nil())
+    asset_id(value).id().is_some()
 }
 
 fn asset_state(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, ready: bool) {
@@ -92,7 +93,7 @@ pub(crate) fn show(
                 let texture = cfg
                     .medal_textures
                     .get(selected.slot())
-                    .and_then(|value| Uuid::parse_str(value).ok())
+                    .and_then(|value| asset_id(value).id())
                     .and_then(|id| state.combat_medal_images.get(&id));
                 widgets::picture(ui, &p, texture, Vec2::splat(92.0), icon(selected), tr!("combat-reward-no-image"));
                 ui.vertical(|ui| {

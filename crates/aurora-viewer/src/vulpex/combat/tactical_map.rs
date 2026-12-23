@@ -1,50 +1,32 @@
-//! Overhead prims are cut away within 12 m along each screen axis while a
-//! vertical probe above the selected level hits a blocker. Named tree prims
-//! use small outlined markers.
-//!
-//! The tactical look of the mini-map, while Combat mode is on and
-//! Combat › Mini-map › Tactical look is switched on.
+//! The tactical look of the mini-map in Combat mode: a radar.
 //!
 //! Terrain and map tiles say little about cover where fights happen (builds
-//! and skyboxes), so this look leaves them out: a plain dark ground, the
-//! outlines of the blocks around you (solid at your level, dashed above you,
-//! faint below you), a lettered grid anchored to each region so that a squad
-//! can call a cell ("C3"), contacts in friendly, hostile and unmarked colours with a short
-//! tag, and the places of recent deaths as danger zones.
+//! and skyboxes), so this look leaves them out: a round disc centred on you
+//! and turned so that your look direction points up, with a plain dark
+//! ground, a lettered grid so that a squad can call a cell ("C3"), range
+//! rings and a crosshair, the places of recent deaths as danger zones,
+//! contacts in friendly, hostile and unmarked colours with a short tag, and
+//! a compass bezel (ticks, N E S W).
 //!
-//! Only your level is drawn: `Settings::level_band` metres above and below
-//! you (100 by default). A sim with two groups of builds at different
-//! heights (a ground build and a skybox) shows one of them, with a marker
-//! saying how far the other one is. Avatars past the band are drawn hollow,
-//! with their height difference.
+//! The prims between the ground and the grid are the mini-map's own layer
+//! (`ui::minimap::prims`), which asks this module for the bounds the person
+//! chose (`band`, `below_reach`, `fill_opacity`, `invisible`). The blocks
+//! gathered here are for what that layer does not say: the surface you stand
+//! on, the named trees and how far the builds of the other levels are.
 //!
-//! It reads like a radar: a round disc centred on you and turned so that
-//! your look direction points up, a compass bezel (ticks, N E S W), faint
-//! range rings and a crosshair. Only the sim you are on is drawn: its grid,
-//! its blocks and the avatars in it; an avatar of that sim past the edge of
-//! the disc (the map zoomed in) is a pin on the bezel at its bearing, with
-//! its distance. The wheel zooms as on Aurora's mini-map.
-//!
-//! The blocks of each kind are drawn as one shape: its outlines first,
-//! then its fills, before the next kind. This keeps wall edges visible on
-//! floors while hiding the inner seams of overlapping wall prims. Walls taller
-//! than your chest are lighter than low cover; thin slabs and specks are left
-//! out. Broad, shallow decks at your height draw under the walls rather than
-//! masking the rooms and passages below them. The floor of your level (a
-//! block whose top is less than 5 m under your feet) is drawn with it,
-//! darker than the walls, so that a walkway or a deck a few steps down
-//! is not lost in the faint "below". Further down, the blocks are
-//! grouped by height, the nearest lightest,
-//! so that a building stands out of the floor it is built on. On the
-//! ground, the level of a block standing on the terrain is
-//! taken from the terrain under it, so that a sloped sim reads as one
-//! level; off the ground (a floor, a skybox) it is your height.
+//! Your level is `Settings::level_band` metres above and below you; a sim
+//! with a ground build and a skybox has two, and the chip at the bottom says
+//! how far the other one is. Avatars past the band are drawn hollow, with
+//! their height difference. Only the sim you are on is drawn; an avatar of
+//! that sim past the edge of the disc (the map zoomed in) is a pin on the
+//! bezel at its bearing, with its distance. The wheel zooms as on Aurora's
+//! mini-map.
 //!
 //! Vulpex only: Firestorm has no such map. It draws what the viewer already
 //! knows and writes nothing anywhere. Aurora's `ui::minimap::MiniMap::draw`
-//! calls in through short hooks (`active`, `Cache::under`, `contact`,
-//! `Cache::take`, `Cache::pin`, `Cache::ping_names`, `me`, `me_area`,
-//! `Cache::over`).
+//! calls in through short hooks (`active`, `Cache::ground`, `Cache::under`,
+//! `contact`, `Cache::take`, `Cache::pin`, `Cache::ping_names`, `me`,
+//! `me_area`, `Cache::over`).
 use super::tactical::Settings;
 use crate::{ui::minimap::View, world::World};
 use aurora_i18n::tr;
@@ -58,17 +40,6 @@ pub(crate) const LEVEL_BAND: f32 = 250.0;
 pub(crate) const LEVEL_BAND_MIN: f32 = 5.0;
 pub(crate) const LEVEL_BAND_MAX: f32 = 500.0;
 
-/// Above your feet and below your head: the slice of a block that makes it
-/// stand at your level (the avatar's position is its middle, about 0.9 m
-/// above the feet). A floor under you stays "below".
-const FEET: f32 = 0.6;
-const HEAD: f32 = 1.0;
-/// Under your feet, how far a block still belongs to your level: the floor
-/// you stand on, a deck a few steps down, the lower half of a ramp. Drawn
-/// with your level (low cover) instead of the faint "below", so that one
-/// build reads as one level. Only downwards: a ceiling or a roof within a
-/// few metres over you would cover the walls of the room you are in.
-pub(crate) const FLOOR_MARGIN: f32 = 5.0;
 /// The default and the bounds of `Settings::map_below_limit`, in metres.
 pub(crate) const BELOW_LIMIT: f32 = 250.0;
 pub(crate) const BELOW_LIMIT_MIN: f32 = 20.0;
@@ -233,48 +204,24 @@ fn faded(color: Color32, k: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * k.clamp(0.0, 1.0)).round() as u8)
 }
 
-/// Where a block stands against your height.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(crate) enum Level {
-    Below,
-    /// Under your feet by less than `FLOOR_MARGIN`: the floor of your level,
-    /// drawn with it.
-    Floor,
-    Here,
-    Above,
-    /// Past the band: another level, not drawn.
-    Hidden,
-}
-
-/// `bottom` and `top` of a block against `z`, the avatar's height.
-pub(crate) fn level(bottom: f32, top: f32, z: f32, band: f32, margin: f32) -> Level {
-    if bottom > z + band || top < z - band {
-        Level::Hidden
-    } else if bottom > z + HEAD {
-        Level::Above
-    } else if top < z - FEET - margin {
-        Level::Below
-    } else if top < z - FEET {
-        Level::Floor
-    } else {
-        Level::Here
-    }
-}
-
-/// One block seen from above: the outline of its box, in global metres,
-/// and its height span (region metres).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Block {
+/// One prim of your sim, and its height span (region metres).
+#[derive(Debug)]
+struct Block {
     pose: PrimBox,
     tree: bool,
-    solid: bool,
-    pub outline: Vec<[f64; 2]>,
-    pub bottom: f32,
-    pub top: f32,
-    pub side: f32,
+    bottom: f32,
+    top: f32,
+    /// Its longest side.
+    side: f32,
+    /// The ground its box covers, in square metres.
     area: f32,
-    /// The terrain under the middle of the block, when it is known.
-    ground: Option<f32>,
+}
+
+impl Block {
+    /// Some of it stands within `band` metres of the height `z`.
+    fn within(&self, z: f32, band: f32) -> bool {
+        self.bottom <= z + band && self.top >= z - band
+    }
 }
 
 /// Keep the last confirmed surface through a jump. Long falls and flight
@@ -316,63 +263,15 @@ impl PrimBox {
         }
         (low <= high).then_some((at.z + low, at.z + high))
     }
-}
 
-/// The box of a prim (`scale`, turned by `rotation` around `position`) seen
-/// from above: its outline (render metres) and its lowest and highest point.
-pub(crate) fn footprint(position: Vec3, rotation: Quat, scale: Vec3) -> (Vec<[f64; 2]>, f32, f32) {
-    let mut points = Vec::with_capacity(8);
-    let (mut bottom, mut top) = (f32::MAX, f32::MIN);
-    for corner in 0..8 {
-        let unit = Vec3::new(
-            if corner & 1 == 0 { -0.5 } else { 0.5 },
-            if corner & 2 == 0 { -0.5 } else { 0.5 },
-            if corner & 4 == 0 { -0.5 } else { 0.5 },
-        );
-        let p = position + rotation * (unit * scale);
-        bottom = bottom.min(p.z);
-        top = top.max(p.z);
-        points.push([p.x as f64, p.y as f64]);
+    /// Half its height once turned, and the area of its shadow on the
+    /// ground: a box shows from above one face of each pair, each by the
+    /// part of its normal that points up.
+    fn spread(self) -> (f32, f32) {
+        let up = (self.rotation.conjugate() * Vec3::Z).abs();
+        let s = self.size;
+        (up.dot(s) * 0.5, up.dot(Vec3::new(s.y * s.z, s.z * s.x, s.x * s.y)))
     }
-    (convex_hull(points), bottom, top)
-}
-
-/// The convex outline of `points`, counter-clockwise (Andrew's monotone chain).
-pub(crate) fn convex_hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    points.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
-    if points.len() < 3 {
-        return points;
-    }
-    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    let mut hull: Vec<[f64; 2]> = Vec::with_capacity(points.len() * 2);
-    for pass in 0..2 {
-        let start = hull.len();
-        let iter: Box<dyn Iterator<Item = &[f64; 2]>> = if pass == 0 {
-            Box::new(points.iter())
-        } else {
-            Box::new(points.iter().rev())
-        };
-        for &p in iter {
-            while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 1e-9 {
-                hull.pop();
-            }
-            hull.push(p);
-        }
-        hull.pop();
-    }
-    hull
-}
-
-fn area(outline: &[[f64; 2]]) -> f32 {
-    let n = outline.len();
-    let twice: f64 = (0..n)
-        .map(|i| {
-            let (a, b) = (outline[i], outline[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum();
-    (twice.abs() * 0.5) as f32
 }
 
 /// The column letters of a grid cell: A to Z, then AA, AB…
@@ -541,7 +440,7 @@ impl Cache {
         self.support = floor_reference(self.support, floor, feet, world.agent.flying || world.agent.is_sitting());
         let z = self.support.map_or(agent.z, |floor| floor + half_height);
         self.slice = z;
-        for b in self.blocks.iter().filter(|b| b.tree && b.bottom <= z + band && b.top >= z - band) {
+        for b in self.blocks.iter().filter(|b| b.tree && b.within(z, band)) {
             let (x, y) = crate::ui::minimap::to_global(world, b.pose.center);
             let at = view.to_screen(x, y);
             if at.distance(c) <= radius - 4.0 {
@@ -614,28 +513,29 @@ impl Cache {
         let range = tr!("tactical-map-meters", value = format!("{:.0}", radius / view.ppm.max(1e-3)));
         let mut line = format!("{} · {range}", cell_name(me.x, me.y, size_y));
         // the other levels on the same chip: one line, not a stack
-        let band = band(cfg);
-        let (mut above, mut below) = (None::<f32>, None::<f32>);
-        for b in self.blocks.iter().filter(|b| !b.tree && b.side >= BUILD_SIDE) {
-            if level(b.bottom, b.top, me.z, band, FLOOR_MARGIN) != Level::Hidden {
-                continue;
+        if cfg.map_levels {
+            let band = band(cfg);
+            let (mut above, mut below) = (None::<f32>, None::<f32>);
+            for b in self
+                .blocks
+                .iter()
+                .filter(|b| !b.tree && b.side >= BUILD_SIDE && !b.within(me.z, band))
+            {
+                let (nearest, gap) = if b.bottom > me.z {
+                    (&mut above, b.bottom - me.z)
+                } else {
+                    (&mut below, me.z - b.top)
+                };
+                *nearest = Some(nearest.map_or(gap, |n| n.min(gap)));
             }
-            if b.bottom > me.z {
-                above = Some(above.map_or(b.bottom - me.z, |a| a.min(b.bottom - me.z)));
-            } else {
-                below = Some(below.map_or(me.z - b.top, |a| a.min(me.z - b.top)));
+            if let Some(d) = above {
+                line.push_str("   ");
+                line.push_str(&tr!("tactical-map-build-up", distance = format!("{d:.0}")));
             }
-        }
-        if !cfg.map_levels {
-            (above, below) = (None, None);
-        }
-        if let Some(d) = above {
-            line.push_str("   ");
-            line.push_str(&tr!("tactical-map-build-up", distance = format!("{d:.0}")));
-        }
-        if let Some(d) = below {
-            line.push_str("   ");
-            line.push_str(&tr!("tactical-map-build-down", distance = format!("{d:.0}")));
+            if let Some(d) = below {
+                line.push_str("   ");
+                line.push_str(&tr!("tactical-map-build-down", distance = format!("{d:.0}")));
+            }
         }
         chip(painter, pos2(c.x, c.y + radius - 4.0), &line, CHALK, &small);
     }
@@ -711,27 +611,23 @@ fn gather(world: &World, center: (f64, f64), reach: f64, z: f32, vertical: f32) 
         if (gx - center.0).abs() > reach + radius as f64 || (gy - center.1).abs() > reach + radius as f64 {
             continue;
         }
-        let ground = world.ground_height(position);
-        let (outline, bottom, top) = footprint(position, rotation, o.scale);
-        if outline.len() < 3 {
+        let pose = PrimBox {
+            center: position,
+            rotation,
+            size: o.scale,
+        };
+        let (half_height, area) = pose.spread();
+        // (a NaN too: a prim without a shadow has nothing to stand on)
+        if area.is_nan() || area <= 1e-6 {
             continue;
         }
-        let outline: Vec<[f64; 2]> = outline.into_iter().map(|p| [p[0] + ox as f64, p[1] + oy as f64]).collect();
-        let area = area(&outline);
         blocks.push(Block {
-            outline,
-            bottom,
-            top,
-            pose: PrimBox {
-                center: position,
-                rotation,
-                size: o.scale,
-            },
+            pose,
             tree,
-            solid: o.update_flags & (FLAGS_PHANTOM | FLAGS_TEMPORARY_ON_REZ) == 0 && o.scale.max_element() >= MIN_SIDE,
+            bottom: position.z - half_height,
+            top: position.z + half_height,
             side: o.scale.max_element(),
             area,
-            ground,
         });
     }
     let keep = |b: &Block| b.tree || b.pose.vertical_span(world.agent.position).is_some();
@@ -797,20 +693,13 @@ fn bezel(painter: &egui::Painter, view: &View, rect: Rect) {
         painter.line_segment([c + u * (radius + 1.0), c + u * (radius + 1.0 + len)], stroke);
     }
     let font = FontId::proportional(10.0);
-    for (key, deg) in [
-        ("map-dir-e", 0.0f32),
-        ("map-dir-n", 90.0),
-        ("map-dir-w", 180.0),
-        ("map-dir-s", 270.0),
+    for (label, deg, color) in [
+        (tr!("map-dir-e"), 0.0f32, CHALK),
+        (tr!("map-dir-n"), 90.0, APRICOT),
+        (tr!("map-dir-w"), 180.0, CHALK),
+        (tr!("map-dir-s"), 270.0, CHALK),
     ] {
         let u = screen_dir(view, deg.to_radians());
-        let color = if key == "map-dir-n" { APRICOT } else { CHALK };
-        let label = match key {
-            "map-dir-e" => tr!("map-dir-e"),
-            "map-dir-n" => tr!("map-dir-n"),
-            "map-dir-w" => tr!("map-dir-w"),
-            _ => tr!("map-dir-s"),
-        };
         let at = c + u * (radius + BEZEL_W * 0.5);
         painter.circle_filled(at, 6.5, BEZEL);
         painter.text(at, Align2::CENTER_CENTER, label, font.clone(), color);
@@ -1075,6 +964,8 @@ pub(crate) fn clip_mesh(mesh: &egui::epaint::Mesh, c: Pos2, r: f32) -> egui::epa
     };
     let r2 = r * r;
     let inside = |p: Pos2| (p - c).length_sq() <= r2;
+    // the corners of the triangle being cut, before and after each edge
+    let (mut poly, mut input) = (Vec::new(), Vec::new());
     for tri in mesh.indices.as_chunks::<3>().0 {
         // (the radar's prims are tens of thousands of triangles, cut at
         // every frame it turns: no allocation for the ones that need no cut)
@@ -1096,12 +987,13 @@ pub(crate) fn clip_mesh(mesh: &egui::epaint::Mesh, c: Pos2, r: f32) -> egui::epa
         if hi.x < c.x - r || lo.x > c.x + r || hi.y < c.y - r || lo.y > c.y + r {
             continue;
         }
-        let vs = vec![*a, *b, *d];
-        let mut poly = vs;
+        poly.clear();
+        poly.extend([*a, *b, *d]);
         for i in 0..edges.len() {
             let (a, b) = (edges[i], edges[(i + 1) % edges.len()]);
             let centre = side(a, b, c).signum();
-            let input = std::mem::take(&mut poly);
+            std::mem::swap(&mut poly, &mut input);
+            poly.clear();
             let n = input.len();
             for j in 0..n {
                 let (p, q) = (&input[j], &input[(j + 1) % n]);
@@ -1124,7 +1016,7 @@ pub(crate) fn clip_mesh(mesh: &egui::epaint::Mesh, c: Pos2, r: f32) -> egui::epa
         for k in 1..poly.len() as u32 - 1 {
             out.indices.extend([base, base + k, base + k + 1]);
         }
-        out.vertices.extend(poly);
+        out.vertices.extend_from_slice(&poly);
     }
     out
 }
@@ -1311,24 +1203,24 @@ mod tests {
     }
 
     #[test]
-    fn level_follows_the_avatar_and_the_band() {
+    fn a_block_is_of_your_level_when_some_of_it_is_within_the_band() {
+        let block = |bottom: f32, top: f32| Block {
+            pose: PrimBox::default(),
+            tree: false,
+            bottom,
+            top,
+            side: 10.0,
+            area: 100.0,
+        };
         let z = 100.0;
-        // a wall rising from your floor
-        assert_eq!(level(99.0, 103.0, z, 100.0, FLOOR_MARGIN), Level::Here);
-        // the floor you stand on, and a deck a few steps down: your level
-        assert_eq!(level(98.5, 99.1, z, 100.0, FLOOR_MARGIN), Level::Floor);
-        assert_eq!(level(95.0, 95.5, z, 100.0, FLOOR_MARGIN), Level::Floor);
-        // a floor more than `FLOOR_MARGIN` under your feet: below
-        assert_eq!(level(93.0, 94.3, z, 100.0, FLOOR_MARGIN), Level::Below);
-        // the ceiling of the room: the margin is not upwards
-        assert_eq!(level(102.0, 102.5, z, 100.0, FLOOR_MARGIN), Level::Above);
+        // a wall rising from your floor, a floor just inside the band
+        assert!(block(99.0, 103.0).within(z, 100.0));
+        assert!(block(199.0, 205.0).within(z, 100.0));
+        // a tower that reaches your level from far below
+        assert!(block(-50.0, 120.0).within(z, 100.0));
         // a skybox 300 m up and the ground 150 m down: another level
-        assert_eq!(level(400.0, 410.0, z, 100.0, FLOOR_MARGIN), Level::Hidden);
-        assert_eq!(level(-60.0, -50.0, z, 100.0, FLOOR_MARGIN), Level::Hidden);
-        // a tower that reaches your level from far below is at your level
-        assert_eq!(level(-50.0, 120.0, z, 100.0, FLOOR_MARGIN), Level::Here);
-        // just inside the band
-        assert_eq!(level(199.0, 205.0, z, 100.0, FLOOR_MARGIN), Level::Above);
+        assert!(!block(400.0, 410.0).within(z, 100.0));
+        assert!(!block(-60.0, -50.0).within(z, 100.0));
     }
 
     #[test]
@@ -1392,32 +1284,25 @@ mod tests {
     }
 
     #[test]
-    fn footprint_of_a_box_turned_on_its_vertical_axis() {
-        let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
-        let (outline, bottom, top) = footprint(Vec3::new(10.0, 20.0, 30.0), rot, Vec3::new(2.0, 2.0, 4.0));
-        assert_eq!(outline.len(), 4);
-        assert!((bottom - 28.0).abs() < 1e-4 && (top - 32.0).abs() < 1e-4);
-        // a diamond: its corners on the axes, sqrt(2) from the centre
-        let reach = outline.iter().map(|p| (p[0] - 10.0).hypot(p[1] - 20.0)).fold(0.0, f64::max);
-        assert!((reach - 2f64.sqrt()).abs() < 1e-4);
-        assert!((area(&outline) - 4.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn footprint_of_a_tilted_box_is_its_shadow() {
+    fn a_turned_box_keeps_its_height_and_a_tilted_one_its_shadow() {
+        let spread = |rotation, size| {
+            PrimBox {
+                center: Vec3::ZERO,
+                rotation,
+                size,
+            }
+            .spread()
+        };
+        // turned on its vertical axis: as tall and as wide as before
+        let (half, area) = spread(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4), Vec3::new(2.0, 2.0, 4.0));
+        assert!((half - 2.0).abs() < 1e-4 && (area - 4.0).abs() < 1e-3);
         // a 4 m plank tilted 90° around x stands up: 4 m tall, 0.5 m deep
-        let rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-        let (outline, bottom, top) = footprint(Vec3::ZERO, rot, Vec3::new(2.0, 4.0, 0.5));
-        assert!((top - bottom - 4.0).abs() < 1e-4);
-        assert!((area(&outline) - 1.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn convex_hull_drops_inner_and_repeated_points() {
-        let hull = convex_hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5], [1.0, 1.0]]);
-        assert_eq!(hull.len(), 4);
-        assert!(!hull.contains(&[0.5, 0.5]));
-        assert_eq!(convex_hull(vec![[1.0, 1.0], [1.0, 1.0]]).len(), 1);
+        let (half, area) = spread(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), Vec3::new(2.0, 4.0, 0.5));
+        assert!((half - 2.0).abs() < 1e-4 && (area - 1.0).abs() < 1e-3);
+        // on its edge, a cube is its diagonal tall and casts that times its side
+        let (half, area) = spread(Quat::from_rotation_x(std::f32::consts::FRAC_PI_4), Vec3::ONE);
+        let diagonal = 2f32.sqrt();
+        assert!((half - diagonal * 0.5).abs() < 1e-4 && (area - diagonal).abs() < 1e-3);
     }
 
     #[test]
@@ -1643,7 +1528,7 @@ mod tests {
             let blocks = gather(&world, (256120.0, 256120.0), 100.0, z, 100.0 + MARKER_REACH);
             assert_eq!(blocks.len(), 1, "at {z} m");
             let b = &blocks[0];
-            assert!(level(b.bottom, b.top, z, 100.0, 5.0) != Level::Hidden, "at {z} m");
+            assert!(b.within(z, 100.0), "at {z} m");
         }
     }
 

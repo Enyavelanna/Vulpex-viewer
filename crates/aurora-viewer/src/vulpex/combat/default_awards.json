@@ -1,0 +1,72 @@
+{
+  "format": "vulpex-awards",
+  "version": 1,
+  "awards": {
+    "domination": {
+      "name": "",
+      "enabled": true,
+      "sound": "cd952bf7-5690-ffdd-7de8-a28e9d5fe289",
+      "image": "2cc4115f-dcb0-0206-106d-274129539dab"
+    },
+    "double": {
+      "name": "",
+      "enabled": true,
+      "sound": "98974192-4442-4e90-174f-c4b6ee221a23",
+      "image": "8006a41b-82a7-dac4-c199-50e03303b41a"
+    },
+    "penta": {
+      "name": "",
+      "enabled": true,
+      "sound": "a9e236ed-30a5-3467-f50a-1215fd0e856e",
+      "image": "551f25ef-ac90-aea9-3683-b29a58a9a6f7"
+    },
+    "quad": {
+      "name": "",
+      "enabled": true,
+      "sound": "beecf771-ad5e-87b9-f25d-7ab9d9fcdf3f",
+      "image": "5b68a76f-89b3-ddad-10d0-029e396ba099"
+    },
+    "revenge": {
+      "name": "",
+      "enabled": true,
+      "sound": "3df08685-f0f0-183d-ce2f-927cf53ff872",
+      "image": "9a33124d-8c5b-7cf4-934b-1d96fadcf3bd"
+    },
+    "shutdown": {
+      "name": "",
+      "enabled": true,
+      "sound": "1a2c2e62-8e0d-a74b-b8e9-66c3d834f986",
+      "image": "f1926879-034d-2a0a-227f-403dc11da57c"
+    },
+    "streak10": {
+      "name": "",
+      "enabled": true,
+      "sound": "e4495826-628b-deb2-d078-4a6c658bd0c0",
+      "image": "9b4e4e9e-2069-bb8a-3e06-7e5842819215"
+    },
+    "streak20": {
+      "name": "",
+      "enabled": true,
+      "sound": "f91e17a2-838e-1f82-c6b0-5430b542b13e",
+      "image": "f4d68ef1-5963-281e-134b-3085d2254b93"
+    },
+    "streak30": {
+      "name": "",
+      "enabled": true,
+      "sound": "00bb0dcf-94b0-c62a-9a37-33bfb1d76bfb",
+      "image": "2d62c21a-737f-b875-25ef-90fd5483fbbb"
+    },
+    "streak50": {
+      "name": "",
+      "enabled": true,
+      "sound": "e951a874-8ebc-a2e5-a860-50f0ea6a2465",
+      "image": "a5316d97-14fe-91a6-0580-b99279a08ddb"
+    },
+    "triple": {
+      "name": "",
+      "enabled": true,
+      "sound": "8cfe3537-27c7-a0a5-494c-c106d4cebfa9",
+      "image": "e143f84e-83c0-570c-c170-8bb00b2d3b7c"
+    }
+  }
+}

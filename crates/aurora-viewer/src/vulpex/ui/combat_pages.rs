@@ -11,35 +11,25 @@ use crate::{combat::tactical::Settings as Tactical, settings::Settings, theme::P
 use aurora_i18n::tr;
 use std::time::Instant;
 
+pub(crate) mod guide;
+pub(crate) mod history;
 mod hud;
 mod map;
 mod overview;
 mod pings;
 
+/// The HUD page.
+const HUD_TAB: usize = 1;
+
 /// One tab. True when a setting changed.
 pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult, tab: usize) -> bool {
     let d = st.defaults.take().unwrap_or_else(|| Box::new(Settings::default()));
-    let mut changed = false;
-    // A greyed tab says which switch is off and offers it: the first one
-    // missing, since the next only counts once it is on.
-    let t = &s.maps.tactical;
-    if let Some(off) = missing(tab, s.combat.enabled, t.tools_enabled, t.pings_enabled) {
-        let (text, action) = off.words();
-        if notice_action(ui, p, text, action) {
-            match off {
-                Missing::Mode => s.combat.enabled = true,
-                Missing::Tools => s.maps.tactical.tools_enabled = true,
-                Missing::Pings => s.maps.tactical.pings_enabled = true,
-            }
-            changed = true;
-        }
-        gap(ui);
-    }
+    let mut changed = notice(ui, p, s, tab);
     ui.add_enabled_ui(s.combat.enabled || tab == 0, |ui| {
         let available = s.combat.enabled && s.maps.tactical.tools_enabled;
         changed |= match tab {
-            0 => overview::overview(ui, p, s, &mut st.combat_scoreboard, &d),
-            1 => hud::feedback(ui, p, s, &d, r),
+            0 => overview::overview(ui, p, s, &mut st.combat_scoreboard, &d, &mut st.combat_goto),
+            HUD_TAB => hud::feedback(ui, p, s, &d, r, &mut st.combat_goto),
             AWARDS_TAB => hud::awards(ui, p, s, st, &d, r),
             MINIMAP_TAB => map::minimap(ui, p, s, st, &d),
             PINGS_TAB => {
@@ -64,6 +54,27 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut Op
     });
     st.defaults = Some(d);
     changed
+}
+
+/// A greyed tab says which switch is off and offers it: the first one
+/// missing, since the next only counts once it is on. True when it was
+/// turned on.
+fn notice(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, tab: usize) -> bool {
+    let t = &s.maps.tactical;
+    let Some(off) = missing(tab, s.combat.enabled, t.tools_enabled, t.pings_enabled) else {
+        return false;
+    };
+    let (text, action) = off.words();
+    let pressed = notice_action(ui, p, text, action);
+    if pressed {
+        match off {
+            Missing::Mode => s.combat.enabled = true,
+            Missing::Tools => s.maps.tactical.tools_enabled = true,
+            Missing::Pings => s.maps.tactical.pings_enabled = true,
+        }
+    }
+    gap(ui);
+    pressed
 }
 
 /// The switch a tab waits for.

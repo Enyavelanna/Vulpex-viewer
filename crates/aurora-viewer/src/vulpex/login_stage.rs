@@ -812,8 +812,6 @@ fn host(
     if motion {
         // ~30 images/s are plenty for the drift and the embers
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
-    } else if entrance < 1.0 {
-        ctx.request_repaint();
     }
     if let Some((previous, account)) = edited {
         let grid_changed = previous.0 != account.uri;

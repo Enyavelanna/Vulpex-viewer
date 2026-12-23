@@ -1,8 +1,8 @@
-//! The Overview page: the switches and their count.
+//! The Overview page: the way to the guide, the switches and their count.
 use super::*;
 use crate::{
     combat::scoreboard_export::{Format, Panel, Request},
-    ui::{combat_cards::confirm, widgets},
+    ui::{combat_cards::confirm, combat_window::GUIDE, widgets},
 };
 
 /// The switches the overview draws, in its order: its count says how many
@@ -24,16 +24,28 @@ pub(super) fn overview_switches(c: &crate::combat::Settings, t: &Tactical) -> [b
     ]
 }
 
-pub(super) fn overview(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, board: &mut Panel, d: &Settings) -> bool {
+pub(super) fn overview(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    board: &mut Panel,
+    d: &Settings,
+    goto: &mut Option<usize>,
+) -> bool {
+    let mut changed = false;
     let c = &s.combat;
     let t = &s.maps.tactical;
-    let on = overview_switches(c, t).iter().filter(|v| **v).count();
-    let total = overview_switches(c, t).len();
-    let mut changed = false;
+    let switches = overview_switches(c, t);
+    let (on, total) = (switches.iter().filter(|v| **v).count(), switches.len());
     Card::new("swords", tr!("combat-preferences-title"))
         .badge(tr!("combat-overview-count", count = on, total = total))
         .help(tr!("combat-preferences-about"))
-        .show(ui, p, |_| {});
+        .show(ui, p, |ui| {
+            let (label, flat) = (tr!("combat-guide-open"), widgets::ActionKind::Flat);
+            if widgets::action_button(ui, p, "bulb-filled", label, flat, egui::vec2(0.0, 28.0)).clicked() {
+                *goto = Some(GUIDE);
+            }
+        });
     gap(ui);
     columns(
         ui,

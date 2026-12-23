@@ -9,10 +9,10 @@
 
   **Pre-release · Alpha builds available**
 
-  [Website](https://vulpex.krssystems.xyz) · [Download the alpha](https://vulpex.krssystems.xyz/#/downloads) · [Get started](#get-started) · [Try the offline demo](#try-the-viewer-offline) · [Project status](#project-status)
+  [Website](https://vulpex.krssystems.xyz) · [Download the alpha](https://vulpex.krssystems.xyz/#/downloads) · [Get started](#get-started) · [Try the offline demo](#try-the-viewer-offline) · [Project status](#project-status) · [Report a bug](#report-a-bug)
 </div>
 
-Vulpex is a viewer for SL combat. It puts the kill feed, scoreboard, pings, medals and health bar where you can use them: without leaving mouselook. Combat mode starts off. Turn it on when you need it.
+Vulpex is a viewer for SL combat. It puts the kill feed, scoreboard, pings, medals and health bar where you can use them: without leaving mouselook. Every tool can be switched on or off, and a guide walks you through them on your first login.
 
 Vulpex started as a pull request to [Aurora Viewer](https://github.com/Aurora-Viewer/Aurora-Viewer). Then the kill feed, pings and medals grew into a viewer of their own. Aurora still does the rest: inventory, chat, building and photos.
 
@@ -20,15 +20,28 @@ Vulpex started as a pull request to [Aurora Viewer](https://github.com/Aurora-Vi
 
 Vulpex is an alpha. It runs, but it’s rough around the edges, and some features don’t always play nicely together. Nothing game-breaking has turned up so far. The current **v0.1.7-alpha** release has portable Windows and Linux builds on the [Vulpex website](https://vulpex.krssystems.xyz/#/downloads). Grid checks on December 4 covered death attribution and event delivery through the worn helper, pings and replies between two residents, group membership, and marker transfers. The circular radar has had separate offline demo checks. [Combat test notes](docs/TESTING.md#combat-20)
 
+### Newer than v0.1.7-alpha
+
+This source is ahead of the download. These changes are in the code here and will reach players with the next release:
+
+- **Combat guide:** nine short, optional steps that open on your first login.
+- **Combat history:** your past sessions, read from the combat logs saved on your PC.
+- **Ready-made award set:** sounds and pictures for all 11 awards, in one click.
+- **Sharing stays in your region:** pings and marker sets only go to residents in the region you are in.
+- Larger help text in the Combat window, and links to the website, the privacy policy and the bug report form.
+
 ## Get started
 
-1. Open **Me → Advanced → Combat**, or use the **Combat** toolbar button. The separate **Combat mode** button switches the features on and off.
-2. In **Feedback**, use feed test mode to place sample entries where you can see them. Exit test mode when the layout feels right.
-3. Turn on **Combat mini-map tools** and **Pings**. With the audience set to **Only me**, aim at a spot and tap **B**. Hold the same key to choose a callout.
-4. In **Sides**, set who is friendly and who is hostile: automatically from the group titles worn around you, or by name. Check sending and receiving under **Sharing** before exchanging pings or marker sets. In-world sharing uses compatible viewers and the worn helper in the same region.
-5. Hold **Tab** to see the session scoreboard fill as the fight develops. Click a side’s name to rename it, and save the table as a picture or a spreadsheet from its own buttons.
+The **Combat guide** opens on your first login and covers the steps below. It changes nothing until you click. Open it again from **Combat → Overview**. In v0.1.7-alpha, which has no guide, use the Combat window directly.
 
-![Tour of the Combat window with identifying details hidden](docs/recordings/combat-window.gif)
+1. Open **Me → Advanced → Combat**, or use the **Combat** toolbar button. **Combat mode** is on from the start; its own button switches every combat tool off and on.
+2. In **HUD**, turn on the kill feed and its test mode, then drag the sample entries where you want them. Turn test mode off when you’re done.
+3. In **Pings & Markers**, turn on **Pings**. Aim at a spot and tap **B**. Hold the same key to choose a callout. Nobody else sees your pings until you turn sharing on.
+4. In **Sides**, set who is friendly and who is hostile: automatically from the group titles worn around you, or by name.
+5. To share pings, set **Sharing** to **Send and receive**. Your friends do the same, and you mark each other friendly. Pings travel through the bridge, a small badge Vulpex makes and wears for you, and only reach your region.
+6. Hold **Tab** to see the session scoreboard fill as the fight develops. Click a side’s name to rename it, and save the table as a picture or a spreadsheet from its own buttons.
+
+![The Combat guide open on its Welcome step, with the list of steps on the left](docs/screenshots/vulpex-combat-guide.png)
 
 ## Find an active SLMC region
 
@@ -54,7 +67,7 @@ The group titles worn by the residents around you set your sides, and the member
 
 ## Track your health or vehicle armor
 
-Open **Combat → Feedback → Health bar** and drag the preview where you want it. On damage-enabled land, it reads your Combat 2.0 health. Sit in a supported LBA or LLCS2 vehicle and it switches to armor, even when a separate object reports it. If the vehicle hides its text while you drive, the last reading dims and says **last seen**.
+Open **Combat → HUD → Health bar**, turn on the preview and drag it where you want it. On damage-enabled land, it reads your Combat 2.0 health. Sit in a supported LBA or LLCS2 vehicle and it switches to armor, even when a separate object reports it. If the vehicle hides its text while you drive, the last reading dims and says **last seen**.
 
 Pick a bar, segments, ring or numbers. Add a damage trail; tune colors, labels, hit sounds, flash and shake. Set a low-health threshold, pulse or sound. Hide the display at full health, or show it only in mouselook.
 
@@ -74,7 +87,7 @@ The kill marker and sound react to a death the simulator credits to you. The **k
 
 ![Double kill, Triple kill, 30-kill streak, Domination, and Revenge medals](docs/recordings/combat-award-medals.gif)
 
-Turn on **Keep a combat log** in **Combat → Feedback** to save timestamped events and awards as local JSON Lines. These records are groundwork for a planned Career feature. The log flags gaps in received events, because a missing death can break a streak. Zoomed aim sensitivity has its own setting in **Feedback**.
+Turn on **Keep a combat log** in **Combat → HUD** to save timestamped events and awards as local JSON Lines. **Combat → History** reads them back: kills, deaths, medals and weapons for each session. The files stay on your PC. The log flags gaps in received events, because a missing death can break a streak. Zoomed aim sensitivity has its own setting in **Overview**.
 
 ## Read the session on the scoreboard
 
@@ -119,7 +132,7 @@ $env:AURORA_DEMO_COMBAT = "radar"
 cargo run -p aurora-viewer
 ~~~
 
-Replace **radar** with **1** for the general combat demo, **feed-cards** for sample feed entries, **ping-wheel** for callouts, **scoreboard** for the session scoreboard with two made-up teams, or **callouts** for a populated region map. For the last scenario, set **AURORA_DEMO_OPTIONS** to **combat/editor** to open the editor directly. Use a fresh shell for an ordinary launch.
+Replace **radar** with **1** for the general combat demo, **feed-cards** for sample feed entries, **ping-wheel** for callouts, **scoreboard** for the session scoreboard with two made-up teams, **guide** for the Combat window as a new player finds it, or **callouts** for a populated region map. For the last scenario, set **AURORA_DEMO_OPTIONS** to **combat/editor** to open the editor directly. Use a fresh shell for an ordinary launch.
 
 ### Windows tester packages
 
@@ -132,6 +145,12 @@ From a clean checkout with the Windows build prerequisites installed, run the re
 The portable x64 ZIP includes **Vulpex.cmd**, **vulpex.exe**, the assets, licenses, app-local Visual C++ runtime, and the exact committed source. A SHA-256 checksum is written beside the ZIP. [Packaging script](scripts/vulpex-package.ps1)
 
 The packaging check recognizes the Vulpex name in the executable’s version output.
+
+## Report a bug
+
+Use the [Vulpex bug form](https://github.com/Enyavelanna/Vulpex-viewer/issues/new?template=vulpex_bug.yml). Issues are public, so remove names, chat and passwords first. Bugs you also see in Aurora Viewer itself belong with [Aurora](https://github.com/Aurora-Viewer/Aurora-Viewer/issues).
+
+What Vulpex stores and sends is in the [privacy policy](https://vulpex.krssystems.xyz/#/privacy).
 
 ## Changes inherited from Aurora
 

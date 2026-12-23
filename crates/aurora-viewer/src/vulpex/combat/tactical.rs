@@ -308,6 +308,17 @@ impl EditGesture {
     }
 }
 
+/// The longest name of a marker or a set, in bytes: what goes into a file or
+/// to residents is bounded that way (`Marker::valid`, `SetFile::valid`).
+pub(crate) const MAX_NAME: usize = 128;
+/// Brings a typed `name` within what a file and the residents' viewers take.
+/// The field's own limit counts characters, and one may be four bytes long.
+pub(crate) fn fit_name(name: &mut String) {
+    name.retain(|c| !c.is_control());
+    name.truncate(name.floor_char_boundary(MAX_NAME));
+}
+/// How many markers a set may hold.
+pub(crate) const MAX_MARKERS: usize = 256;
 /// How many layers a set may hold.
 pub(crate) const MAX_LAYERS: usize = 8;
 
@@ -376,7 +387,7 @@ impl Marker {
             && self.end.as_ref().is_none_or(coordinate)
             && self.radius.is_finite()
             && (0.0..=1024.0).contains(&self.radius)
-            && self.name.len() <= 128
+            && self.name.len() <= MAX_NAME
             && !self.name.chars().any(char::is_control)
             && self.path.len() <= 128
             && self.path.iter().all(coordinate)
@@ -405,11 +416,8 @@ impl Marker {
         }
         let m = Self {
             id: Uuid::new_v4(),
-            name: String::new(),
             position,
-            radius: 0.0,
             color,
-            selected: false,
             shape,
             end: Some(end),
             ..Self::default()
@@ -452,7 +460,7 @@ pub(crate) struct Nearby {
 pub(crate) struct ActiveGroup {
     pub name: String,
     pub members: Option<std::collections::BTreeSet<Uuid>>,
-    /// The role titles of the group, folded like `Sides::folded`, once the
+    /// The role titles of the group, folded like `sides::folded`, once the
     /// roles have arrived. A resident wearing one of them wears this group.
     pub titles: std::collections::BTreeSet<String>,
 }
@@ -460,6 +468,7 @@ pub(crate) struct ActiveGroup {
 /// Read-only world data for Preferences; no live world borrow crosses a row.
 #[derive(Default)]
 pub(crate) struct Context {
+    pub me: Uuid,
     pub position: Option<[f64; 3]>,
     pub identities: BTreeMap<Uuid, String>,
     /// The residents around us, nearest first.
@@ -471,6 +480,8 @@ pub(crate) struct Context {
     pub friendly: std::collections::BTreeSet<Uuid>,
     /// The worn group is allied but its member list has not arrived.
     pub friendly_loading: bool,
+    /// Everyone in our region: only they can receive anything.
+    pub here: std::collections::BTreeSet<Uuid>,
 }
 impl Context {
     pub fn from_world(world: &World, cfg: &Settings) -> Self {
@@ -518,8 +529,8 @@ impl Context {
                     .map(|d| {
                         d.roles
                             .values()
-                            .map(|r| super::sides::Sides::folded(&r.title))
-                            .chain(std::iter::once(super::sides::Sides::folded(&g.name)))
+                            .map(|r| super::sides::folded(&r.title))
+                            .chain(std::iter::once(super::sides::folded(&g.name)))
                             .filter(|t| !t.is_empty())
                             .collect()
                     })
@@ -535,6 +546,7 @@ impl Context {
             .sides
             .resolve(world, &cfg.recipients, nearby.iter().map(|n| (n.id, n.title.clone())));
         Self {
+            me: world.agent_id,
             position: world.main_region.map(|_| me),
             identities: cfg
                 .session
@@ -548,6 +560,7 @@ impl Context {
             names,
             friendly,
             friendly_loading: cfg.sides.group_loading(world),
+            here: super::sides::in_region(world),
         }
     }
     /// A resident's name, around us or not.
@@ -809,6 +822,8 @@ pub(crate) fn kind_name(kind: usize) -> &'static str {
     }
 }
 pub(crate) use super::color;
+/// Seconds between two pings of one person, ours and a peer's.
+pub(crate) const PING_COOLDOWN: f32 = 3.0;
 
 /// A global point in the main region's own metres, as the camera and the
 /// avatars use them: the reverse of `ui::minimap::to_global` (no region yet:
@@ -861,13 +876,18 @@ pub(crate) fn world_overlay(
 /// instead of a keyboard key.
 pub const MOUSE_KEY_PREFIX: &str = "Mouse:";
 
+/// The input a saved bind names: a keyboard key, or a mouse button.
+pub(crate) fn bound_input(bind: &str) -> crate::keybinds::Input {
+    match bind.strip_prefix(MOUSE_KEY_PREFIX) {
+        Some(button) => crate::keybinds::Input::Mouse(button.to_owned()),
+        None => crate::keybinds::Input::Key(bind.to_owned()),
+    }
+}
+
 impl Settings {
     /// The bound ping input: a keyboard key or a mouse button.
     pub fn input(&self) -> crate::keybinds::Input {
-        match self.key.strip_prefix(MOUSE_KEY_PREFIX) {
-            Some(button) => crate::keybinds::Input::Mouse(button.to_owned()),
-            None => crate::keybinds::Input::Key(self.key.clone()),
-        }
+        bound_input(&self.key)
     }
 
     /// The marker of a ping of `kind`: its name and colour.
@@ -921,7 +941,7 @@ impl Settings {
     /// Puts a nameless marker (`Point` or `Pin`) on the map, selected, as one
     /// undo step: the minimap's quick placement.
     pub fn place_marker(&mut self, shape: Shape, position: [f64; 3]) {
-        if self.markers.len() >= 256 {
+        if self.markers.len() >= MAX_MARKERS {
             return;
         }
         self.sync_history();
@@ -1031,8 +1051,7 @@ impl Settings {
         } else {
             file.name
         };
-        region.add(name, &file.markers);
-        region.save_layers(&file.layers);
+        region.add_layered(name, &file.markers, &file.layers);
         self.adopt_selected(&key);
         self.sync_history();
         self.session.unsaved = true;
@@ -1145,16 +1164,11 @@ impl Settings {
     }
 
     pub fn add_marker(&mut self, position: [f64; 3]) {
-        if self.markers.len() < 256 {
+        if self.markers.len() < MAX_MARKERS {
             self.markers.push(Marker {
                 id: Uuid::new_v4(),
-                name: String::new(),
                 position,
-                radius: 0.0,
                 color: self.colors[2],
-                selected: false,
-                shape: Shape::Point,
-                end: None,
                 ..Marker::default()
             });
         }
@@ -1170,7 +1184,7 @@ impl Settings {
             || self
                 .session
                 .last_ping
-                .is_some_and(|at| now.saturating_duration_since(at).as_secs_f32() < 3.0)
+                .is_some_and(|at| now.saturating_duration_since(at).as_secs_f32() < PING_COOLDOWN)
         {
             return false;
         }
@@ -1200,7 +1214,7 @@ impl Settings {
             .session
             .sender_pings
             .get(&sender)
-            .is_some_and(|at| now.saturating_duration_since(*at).as_secs_f32() < 3.0)
+            .is_some_and(|at| now.saturating_duration_since(*at).as_secs_f32() < PING_COOLDOWN)
         {
             return false;
         }
@@ -1481,7 +1495,7 @@ pub(crate) fn marker_list(ui: &mut egui::Ui, p: &Palette, context: &Context, cfg
     .clicked()
         && let Some(position) = context.position
     {
-        // a full set (256) adds nothing
+        // a full set (`MAX_MARKERS`) adds nothing
         let count = cfg.markers.len();
         cfg.place_marker(Shape::Pin, position);
         changed = cfg.markers.len() != count;
@@ -1515,14 +1529,18 @@ pub(crate) fn marker_list(ui: &mut egui::Ui, p: &Palette, context: &Context, cfg
             }
             let room = (ui.available_width() - 34.0).max(60.0);
             let hint = m.shape().label();
-            changed |= ui
+            if ui
                 .add(
                     egui::TextEdit::singleline(&mut m.name)
-                        .char_limit(128)
+                        .char_limit(MAX_NAME)
                         .hint_text(hint)
                         .desired_width(room),
                 )
-                .changed();
+                .changed()
+            {
+                fit_name(&mut m.name);
+                changed = true;
+            }
             if widgets::icon_button(ui, p, "trash-filled", tr!("tactical-remove"), true) {
                 remove = Some(i);
             }
@@ -1549,8 +1567,7 @@ pub(crate) fn sets_panel(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings) {
     let region = cfg.library.region_mut(&key, &cfg.current_region_name);
     // a fresh region shows its default set, created here on first use
     if region.sets.is_empty() {
-        region.add(tr!("tactical-set-default").into(), &cfg.markers);
-        region.save_layers(&cfg.layers);
+        region.add_layered(tr!("tactical-set-default").into(), &cfg.markers, &cfg.layers);
         changed = true;
     }
     let previous = region.active;
@@ -1565,7 +1582,10 @@ pub(crate) fn sets_panel(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings) {
         // its label beside it: under the list, a bare field read as a second list
         ui.horizontal(|ui| {
             ui.label(tr!("tactical-set-name"));
-            changed |= ui.text_edit_singleline(&mut set.name).changed();
+            if ui.add(egui::TextEdit::singleline(&mut set.name).char_limit(MAX_NAME)).changed() {
+                fit_name(&mut set.name);
+                changed = true;
+            }
         });
     }
     let mut remove = false;
@@ -1579,8 +1599,7 @@ pub(crate) fn sets_panel(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings) {
         }
         if widgets::action_button(ui, p, "copy-filled", tr!("tactical-set-duplicate"), flat, size).clicked() {
             let name = region.selected().map(|s| s.name.clone()).unwrap_or_default();
-            region.add(name, &cfg.markers);
-            region.save_layers(&cfg.layers);
+            region.add_layered(name, &cfg.markers, &cfg.layers);
             changed = true;
         }
         if widgets::action_button(ui, p, "trash-filled", tr!("tactical-remove"), widgets::ActionKind::Danger, size).clicked() {
@@ -1670,6 +1689,32 @@ pub(super) fn paint_icon(painter: &egui::Painter, at: egui::Pos2, size: f32, nam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_in_another_script_still_fits_a_file() {
+        // 128 characters pass the field's limit, and take three bytes each
+        let mut m = Marker {
+            id: Uuid::new_v4(),
+            name: "橋".repeat(MAX_NAME),
+            ..Marker::default()
+        };
+        assert!(!m.valid());
+        let file = super::super::sets::SetFile::new(m.name.clone(), Vec::new(), vec![m.clone()]);
+        assert!(file.valid(), "an older name is cut rather than the set refused");
+        fit_name(&mut m.name);
+        assert!(m.valid());
+        assert_eq!(m.name, "橋".repeat(MAX_NAME / 3), "whole characters only");
+        let mut short = "Spawn\t".to_owned();
+        fit_name(&mut short);
+        assert_eq!(short, "Spawn");
+    }
+
+    #[test]
+    fn a_bind_names_a_key_or_a_mouse_button() {
+        use crate::keybinds::Input;
+        assert_eq!(bound_input("KeyB"), Input::Key("KeyB".into()));
+        assert_eq!(bound_input("Mouse:Middle"), Input::Mouse("Middle".into()));
+    }
 
     #[test]
     fn a_file_saved_with_allies_loads_as_sides() {

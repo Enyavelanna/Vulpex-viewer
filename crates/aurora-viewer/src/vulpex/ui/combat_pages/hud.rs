@@ -1,7 +1,15 @@
 //! The HUD page: health bar, kill feed, kill marker, sounds and log; and the Awards page.
 use super::*;
 
-pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, r: &mut OptionsResult) -> bool {
+/// `goto` asks the window to open another tab (History).
+pub(super) fn feedback(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    d: &Settings,
+    r: &mut OptionsResult,
+    goto: &mut Option<usize>,
+) -> bool {
     let mut changed = false;
     columns(
         ui,
@@ -28,27 +36,13 @@ pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Set
                     let on = c.feed;
                     **changed |= under(ui, on, |ui| {
                         section(ui, p, tr!("combat-feed-section-look"));
-                        let mut style = usize::from(c.feed_style.min(crate::combat::feed::STYLE_CARDS));
-                        let styles = [(tr!("combat-feed-style-compact"), false), (tr!("combat-feed-style-cards"), false)];
-                        let mut any = field_row(ui, tr!("combat-feed-style"), "", |ui| {
-                            crate::ui::widgets::segmented(ui, p, &mut style, &styles)
-                        });
-                        c.feed_style = style as u8;
+                        let mut any = feed_style_row(ui, p, c);
                         any |= slider_row(ui, tr!("combat-size"), "", &mut c.feed_size, 9.0..=32.0, "");
                         any |= percent_row(ui, tr!("combat-opacity"), "", &mut c.feed_opacity, 0.1..=1.0);
                         any |= slider_row(ui, tr!("combat-duration"), "", &mut c.feed_seconds, 1.0..=30.0, " s");
                         any |= slider_row(ui, tr!("combat-entries"), "", &mut c.feed_entries, 1..=20, "");
                         section(ui, p, tr!("combat-feed-section-filters"));
-                        let mut filter = usize::from(c.feed_filter.min(crate::combat::feed::FILTER_FRIENDLY));
-                        let filters = [
-                            (tr!("combat-feed-filter-all"), false),
-                            (tr!("combat-feed-filter-mine"), false),
-                            (tr!("combat-feed-filter-friendly"), false),
-                        ];
-                        any |= field_row(ui, tr!("combat-feed-filter"), tr!("combat-feed-filter-help"), |ui| {
-                            crate::ui::widgets::segmented(ui, p, &mut filter, &filters)
-                        });
-                        c.feed_filter = filter as u8;
+                        any |= feed_filter_row(ui, p, c);
                         any |= switch_row(ui, p, &mut c.feed_always_mine, tr!("combat-feed-always-mine"), "");
                         any |= switch_row(ui, p, &mut c.feed_avatars_only, tr!("combat-feed-avatars-only"), "");
                         section(ui, p, tr!("combat-feed-section-contents"));
@@ -78,12 +72,7 @@ pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Set
                 .show(ui, p, |ui| {
                     **changed |= switch_row(ui, p, &mut c.killmarker, tr!("combat-killmarker-switch"), "");
                     let on = c.killmarker;
-                    **changed |= under(ui, on, |ui| {
-                        let mut any = slider_row(ui, tr!("combat-size"), "", &mut c.marker_size, 4.0..=80.0, "");
-                        any |= slider_row(ui, tr!("combat-duration"), "", &mut c.marker_seconds, 0.05..=2.0, " s");
-                        any |= percent_row(ui, tr!("combat-opacity"), "", &mut c.marker_opacity, 0.0..=1.0);
-                        any | color_row(ui, p, "hitmarker-color", tr!("common-color"), &mut c.marker_color, true)
-                    });
+                    **changed |= under(ui, on, |ui| marker_rows(ui, p, c));
                 })
             {
                 before_combat(&mut s.maps.tactical, c, tr!("combat-killmarker"));
@@ -128,6 +117,10 @@ pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Set
                 .modified(c.journal != dc.journal)
                 .show(ui, p, |ui| {
                     **changed |= switch_row(ui, p, &mut c.journal, tr!("combat-journal"), "");
+                    let (view, flat) = (tr!("combat-history-view"), crate::ui::widgets::ActionKind::Flat);
+                    if crate::ui::widgets::action_button(ui, p, "history", view, flat, egui::vec2(0.0, 28.0)).clicked() {
+                        *goto = Some(crate::ui::combat_window::HISTORY_TAB);
+                    }
                 })
             {
                 before_combat(&mut s.maps.tactical, c, tr!("combat-journal-title"));
@@ -136,6 +129,56 @@ pub(super) fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Set
             }
         },
     );
+    changed
+}
+
+/// The kill feed's style, here and in the guide.
+pub(super) fn feed_style_row(ui: &mut egui::Ui, p: &Palette, c: &mut crate::combat::Settings) -> bool {
+    let mut style = usize::from(c.feed_style.min(crate::combat::feed::STYLE_CARDS));
+    let styles = [(tr!("combat-feed-style-compact"), false), (tr!("combat-feed-style-cards"), false)];
+    let changed = field_row(ui, tr!("combat-feed-style"), "", |ui| {
+        crate::ui::widgets::segmented(ui, p, &mut style, &styles)
+    });
+    c.feed_style = style as u8;
+    changed
+}
+
+/// Whose kills the feed lists, here and in the guide.
+pub(super) fn feed_filter_row(ui: &mut egui::Ui, p: &Palette, c: &mut crate::combat::Settings) -> bool {
+    let mut filter = usize::from(c.feed_filter.min(crate::combat::feed::FILTER_FRIENDLY));
+    let filters = [
+        (tr!("combat-feed-filter-all"), false),
+        (tr!("combat-feed-filter-mine"), false),
+        (tr!("combat-feed-filter-friendly"), false),
+    ];
+    let changed = field_row(ui, tr!("combat-feed-filter"), tr!("combat-feed-filter-help"), |ui| {
+        crate::ui::widgets::segmented(ui, p, &mut filter, &filters)
+    });
+    c.feed_filter = filter as u8;
+    changed
+}
+
+/// The kill marker's look, here and in the guide.
+pub(super) fn marker_rows(ui: &mut egui::Ui, p: &Palette, c: &mut crate::combat::Settings) -> bool {
+    let mut any = slider_row(ui, tr!("combat-size"), "", &mut c.marker_size, 4.0..=80.0, "");
+    any |= slider_row(ui, tr!("combat-duration"), "", &mut c.marker_seconds, 0.05..=2.0, " s");
+    any |= percent_row(ui, tr!("combat-opacity"), "", &mut c.marker_opacity, 0.0..=1.0);
+    any | color_row(ui, p, "hitmarker-color", tr!("common-color"), &mut c.marker_color, true)
+}
+
+/// The health bar's style, here and in the guide.
+pub(super) fn hp_look_row(ui: &mut egui::Ui, p: &Palette, b: &mut crate::combat::hp_bar::Style) -> bool {
+    let mut look = usize::from(b.look.min(crate::combat::hp_bar::LOOK_NUMBERS));
+    let looks = [
+        (tr!("combat-hp-look-bar"), false),
+        (tr!("combat-hp-look-segments"), false),
+        (tr!("combat-hp-look-ring"), false),
+        (tr!("combat-hp-look-numbers"), false),
+    ];
+    let changed = field_row(ui, tr!("combat-hp-look"), "", |ui| {
+        crate::ui::widgets::segmented(ui, p, &mut look, &looks)
+    });
+    b.look = look as u8;
     changed
 }
 
@@ -165,17 +208,7 @@ pub(super) fn hp_bar_card(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &
                 any |= switch_row(ui, p, &mut b.health, tr!("combat-hp-health"), tr!("combat-hp-health-help"));
 
                 section(ui, p, tr!("combat-hp-section-look"));
-                let mut look = usize::from(b.look.min(hp_bar::LOOK_NUMBERS));
-                let looks = [
-                    (tr!("combat-hp-look-bar"), false),
-                    (tr!("combat-hp-look-segments"), false),
-                    (tr!("combat-hp-look-ring"), false),
-                    (tr!("combat-hp-look-numbers"), false),
-                ];
-                any |= field_row(ui, tr!("combat-hp-look"), "", |ui| {
-                    crate::ui::widgets::segmented(ui, p, &mut look, &looks)
-                });
-                b.look = look as u8;
+                any |= hp_look_row(ui, p, b);
                 if b.look == hp_bar::LOOK_SEGMENTS {
                     any |= slider_row(ui, tr!("combat-hp-segments"), "", &mut b.segments, 2..=40, "");
                 }

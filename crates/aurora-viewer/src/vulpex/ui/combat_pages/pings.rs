@@ -69,6 +69,7 @@ pub(super) fn pings(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut O
                                 };
                                 if ui.button(label).clicked() {
                                     t.session.capture_key = true;
+                                    s.combat.capture_scoreboard = false;
                                 }
                                 false
                             });
@@ -116,11 +117,7 @@ pub(super) fn pings(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut O
                 }
             });
             gap(ui);
-            let remaining = t
-                .session
-                .last_ping
-                .map(|at| (3.0 - at.elapsed().as_secs_f32()).max(0.0))
-                .unwrap_or(0.0);
+            let remaining = t.cooldown(Instant::now());
             let active = t.session.pings.len();
             let card = Card::new("history", tr!("ping-group-status"));
             let card = if active > 0 { card.badge(active.to_string()) } else { card };
@@ -187,13 +184,9 @@ pub(super) fn pings(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut O
                             tr!("tactical-offscreen-pings-help"),
                         );
                         **changed |= switch_row(ui, p, &mut t.distances, tr!("tactical-distances"), "");
-                        let mut percent = (t.label_plate.clamp(0.0, 1.0) * 100.0).round() as i32;
                         let readable = (crate::combat::navigation::READABLE_PLATE * 100.0).round() as i64;
                         let help = tr!("ping-label-plate-help", percent = readable);
-                        if slider_row(ui, tr!("ping-label-plate"), &help, &mut percent, 0..=100, " %") {
-                            t.label_plate = percent as f32 / 100.0;
-                            **changed = true;
-                        }
+                        **changed |= percent_row(ui, tr!("ping-label-plate"), &help, &mut t.label_plate, 0.0..=1.0);
                     })
                 {
                     before_tactical(t, tr!("ping-group-screen"));

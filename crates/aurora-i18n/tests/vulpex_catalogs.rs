@@ -36,6 +36,36 @@ fn vulpex_keys_use_vulpex_prefixes() {
     }
 }
 
+/// Fluent never says that a message is unused: one whose code went stays, and
+/// is translated again and again.
+#[test]
+fn every_vulpex_message_is_used() {
+    fn read(folder: &std::path::Path, sources: &mut String) {
+        for entry in std::fs::read_dir(folder).expect("read a source folder") {
+            let path = entry.expect("source entry").path();
+            if path.is_dir() {
+                read(&path, sources);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                sources.push_str(&std::fs::read_to_string(&path).expect("read a source"));
+            }
+        }
+    }
+    let mut sources = String::new();
+    read(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../aurora-viewer/src"),
+        &mut sources,
+    );
+    for (language, source) in VULPEX {
+        let unused: Vec<_> = message_ids(source)
+            .filter(|(_, id)| !sources.contains(&format!("\"{id}\"")))
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "locales/vulpex/{language}.ftl messages nothing shows: {unused:?}"
+        );
+    }
+}
+
 /// Same rule as Aurora's `english_catalog_values_spell_color`, for our file.
 #[test]
 fn vulpex_english_values_spell_color() {

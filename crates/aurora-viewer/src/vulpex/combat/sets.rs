@@ -1,6 +1,6 @@
 //! Region-scoped annotation collections. The active collection is explicit;
 //! imports always receive fresh identities and cannot overwrite local work.
-use super::tactical::{Layer, MAX_LAYERS, Marker};
+use super::tactical::{Layer, MAX_LAYERS, MAX_MARKERS, MAX_NAME, Marker, fit_name};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,7 +23,7 @@ pub(crate) struct MarkerSet {
 /// parts that travel between residents.
 pub(crate) const SET_FORMAT: u8 = 4;
 /// The largest file or transfer taken in, in bytes.
-const SET_BYTES: usize = 1_000_000;
+pub(crate) const SET_BYTES: usize = 1_000_000;
 
 /// A marker set as written to a file or sent to residents: its name, its
 /// layers and its markers, under a format number. Nothing else is read.
@@ -41,7 +41,13 @@ pub(crate) struct SetFile {
 }
 
 impl SetFile {
-    pub fn new(name: String, layers: Vec<Layer>, markers: Vec<Marker>) -> Self {
+    /// Names typed before they were bounded are cut to what the format takes:
+    /// one of them would have the whole set refused.
+    pub fn new(mut name: String, layers: Vec<Layer>, mut markers: Vec<Marker>) -> Self {
+        fit_name(&mut name);
+        for marker in &mut markers {
+            fit_name(&mut marker.name);
+        }
         Self {
             format: SET_FORMAT,
             name,
@@ -56,9 +62,9 @@ impl SetFile {
     pub fn valid(&self) -> bool {
         let layers = self.layers.len().max(1);
         self.format == SET_FORMAT
-            && self.name.len() <= 128
+            && self.name.len() <= MAX_NAME
             && !self.name.chars().any(char::is_control)
-            && self.markers.len() <= 256
+            && self.markers.len() <= MAX_MARKERS
             && self.markers.iter().all(|m| m.valid() && usize::from(m.style.layer) < layers)
             && self.layers.len() <= MAX_LAYERS
             && self
@@ -151,6 +157,14 @@ impl RegionSets {
             }
             _ => false,
         }
+    }
+
+    /// Adds a set that brings its own layers, as a file, a peer's set and a
+    /// copy do; it becomes the active one.
+    pub fn add_layered(&mut self, name: String, markers: &[Marker], layers: &[Layer]) -> Uuid {
+        let id = self.add(name, markers);
+        self.save_layers(layers);
+        id
     }
 
     pub fn add(&mut self, name: String, markers: &[Marker]) -> Uuid {

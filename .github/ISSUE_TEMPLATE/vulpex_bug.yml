@@ -1,0 +1,43 @@
+name: Vulpex bug report
+description: Report a bug in Vulpex Viewer
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything you write or attach here is **public**. Remove names, chat and passwords first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Combat > Sharing
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vulpex version
+      description: Right-click the bug button in the top bar to copy it, or open Help > About.
+      placeholder: 0.1.7-alpha
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your computer
+      description: Operating system, graphics card and memory.
+      placeholder: Windows 11, RTX 4070, 32 GB
+  - type: textarea
+    id: extra
+    attributes:
+      label: Crash report or screenshots
+      description: Paste the report the crash window copied, or drop images here.

@@ -128,15 +128,14 @@ impl State {
         let name = world.social.display_name_of(&show.target);
         let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("vulpex-kill-confirm")));
         let font = egui::FontId::proportional(SIZE);
-        let you: String = tr!("combat-kill-confirm-you").to_owned();
-        let word = WORDS[show.word];
         // The galleys keep the colours they were laid out with; the whole line
         // fades through the painter, as the kill feed's rows do.
-        let runs: Vec<(String, egui::Color32)> = vec![(you, p.ink), (word.to_owned(), p.amber), (name, p.muted)];
-        let galleys: Vec<_> = runs
-            .iter()
-            .map(|(text, color)| painter.layout_no_wrap(text.clone(), font.clone(), *color))
-            .collect();
+        let runs = [
+            (tr!("combat-kill-confirm-you"), p.ink),
+            (WORDS[show.word], p.amber),
+            (name.as_str(), p.muted),
+        ];
+        let galleys = runs.map(|(text, color)| painter.layout_no_wrap(text.to_owned(), font.clone(), color));
         let width: f32 = galleys.iter().map(|g| g.size().x).sum::<f32>() + SPACING * (galleys.len() - 1) as f32;
         painter.set_opacity(alpha);
         // A dark first pass, so the line reads over a bright scene, as the
@@ -144,13 +143,7 @@ impl State {
         let mut x = at.x - width / 2.0;
         for ((text, _), galley) in runs.iter().zip(&galleys) {
             let pos = egui::pos2(x, at.y);
-            painter.text(
-                pos + egui::vec2(1.0, 1.0),
-                egui::Align2::LEFT_TOP,
-                text.as_str(),
-                font.clone(),
-                p.navy,
-            );
+            painter.text(pos + egui::vec2(1.0, 1.0), egui::Align2::LEFT_TOP, *text, font.clone(), p.navy);
             painter.galley(pos, galley.clone(), egui::Color32::PLACEHOLDER);
             x += galley.size().x + SPACING;
         }

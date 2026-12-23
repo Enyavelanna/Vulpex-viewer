@@ -77,7 +77,7 @@ impl State {
         self.message = match medals {
             Ok(medals) => {
                 award_notecard::apply(cfg, &medals);
-                tr!("combat-award-notecard-loaded", count = medals.len()).into()
+                tr!("combat-award-notecard-loaded", count = medals.len())
             }
             Err(reason) => reason,
         };
@@ -86,7 +86,7 @@ impl State {
 }
 
 /// A notecard the person may read: a copy of it, outside the trash.
-fn usable(world: &World, id: Uuid) -> bool {
+pub(crate) fn usable(world: &World, id: Uuid) -> bool {
     world.inventory.items.get(&id).is_some_and(|item| {
         item.asset_type == 7 && actions::held(&world.inventory, item) & actions::COPY != 0 && !world.inventory.in_folder_type(id, 14)
     })
@@ -115,12 +115,24 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, state: &mut State, world: &
         });
         ui.add_space(4.0);
         if saving {
-            ui.label(RichText::new(tr!("combat-award-notecard-export-help")).size(11.5).color(p.muted));
+            ui.label(
+                RichText::new(tr!("combat-award-notecard-export-help"))
+                    .size(crate::ui::combat_cards::HELP_SIZE)
+                    .color(p.muted),
+            );
             ui.add_space(4.0);
             ui.label(RichText::new(tr!("common-name-2")).strong());
-            ui.add(egui::TextEdit::singleline(&mut state.name).desired_width(ui.available_width()).char_limit(63));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.name)
+                    .desired_width(ui.available_width())
+                    .char_limit(63),
+            );
         } else {
-            ui.label(RichText::new(tr!("combat-award-notecard-load-help")).size(11.5).color(p.muted));
+            ui.label(
+                RichText::new(tr!("combat-award-notecard-load-help"))
+                    .size(crate::ui::combat_cards::HELP_SIZE)
+                    .color(p.muted),
+            );
             ui.add_space(4.0);
             let width = ui.available_width();
             widgets::search_text_edit(ui, p, &mut state.filter, |edit| {
@@ -140,7 +152,11 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, state: &mut State, world: &
                 .max_height(260.0)
                 .show(ui, |ui| {
                     if items.is_empty() {
-                        ui.label(RichText::new(tr!("build-layout-no-notecards")).size(11.5).color(p.muted));
+                        ui.label(
+                            RichText::new(tr!("build-layout-no-notecards"))
+                                .size(crate::ui::combat_cards::HELP_SIZE)
+                                .color(p.muted),
+                        );
                     }
                     for (id, name) in items {
                         if widgets::search_list_item(ui, state.selected == Some(id), name).clicked() {
@@ -150,7 +166,11 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, state: &mut State, world: &
                 });
         }
         if !state.message.is_empty() {
-            ui.label(RichText::new(&state.message).size(11.5).color(p.muted));
+            ui.label(
+                RichText::new(&state.message)
+                    .size(crate::ui::combat_cards::HELP_SIZE)
+                    .color(p.muted),
+            );
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {

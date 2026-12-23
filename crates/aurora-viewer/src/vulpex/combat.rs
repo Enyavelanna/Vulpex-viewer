@@ -1,9 +1,34 @@
-//! Aurora combat model. Simulator fields follow wiki.secondlife.com/wiki/Combat_Log.
+//! Vulpex's Combat model. Simulator fields follow wiki.secondlife.com/wiki/Combat_Log.
 //! The medal rules are in `awards`.
 //! No legacy viewer hit grammar is accepted.
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, time::Instant};
 use uuid::Uuid;
+
+pub(crate) mod award_notecard;
+pub(crate) mod awards;
+pub(crate) mod export;
+pub(crate) mod feed;
+pub(crate) mod history;
+pub(crate) mod hp_bar;
+pub(crate) mod journal;
+pub(crate) mod kill_confirm;
+pub(crate) mod navigation;
+pub(crate) mod ping_ui;
+pub(crate) mod pings;
+pub(crate) mod rez_backlog;
+pub(crate) mod scoreboard;
+pub(crate) mod scoreboard_export;
+pub(crate) mod sets;
+pub(crate) mod sides;
+pub(crate) mod tactical;
+pub(crate) mod tactical_map;
+pub(crate) mod transfer;
+pub(crate) mod transport;
+pub(crate) mod ui;
+pub(crate) mod undo;
+pub(crate) mod vehicle;
+pub(crate) mod wire;
 
 /// A colour of the settings, `[r, g, b, a]` unmultiplied.
 pub(crate) fn color(c: [u8; 4]) -> egui::Color32 {
@@ -18,6 +43,39 @@ pub(crate) fn bounded(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
 /// A colour light enough to take dark text (perceived luma above 0.6).
 pub(crate) fn is_light(c: [u8; 4]) -> bool {
     (0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2])) / 255.0 > 0.6
+}
+
+/// What a field for an asset id holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssetId {
+    /// Nothing: no sound, no image.
+    Empty,
+    /// An id that can be asked for.
+    Id(Uuid),
+    /// Words that are no id, or the null id: nothing would play or show.
+    Wrong,
+}
+
+impl AssetId {
+    /// The id, when there is one to ask for.
+    pub fn id(self) -> Option<Uuid> {
+        match self {
+            Self::Id(id) => Some(id),
+            Self::Empty | Self::Wrong => None,
+        }
+    }
+}
+
+/// Reads a field for an asset id, the spaces around it left aside.
+pub(crate) fn asset_id(value: &str) -> AssetId {
+    let value = value.trim();
+    if value.is_empty() {
+        return AssetId::Empty;
+    }
+    match Uuid::parse_str(value) {
+        Ok(id) if !id.is_nil() => AssetId::Id(id),
+        _ => AssetId::Wrong,
+    }
 }
 
 /// Room, in points, that the kill feed and the HP bar keep from the screen edges when they snap.
@@ -84,33 +142,13 @@ pub(crate) fn test_done(ui: &mut egui::Ui, p: &crate::theme::Palette) -> bool {
     )
     .clicked()
 }
-pub(crate) mod award_notecard;
-pub(crate) mod awards;
-pub(crate) mod export;
-pub(crate) mod feed;
-pub(crate) mod hp_bar;
-pub(crate) mod journal;
-pub(crate) mod kill_confirm;
-pub(crate) mod navigation;
-pub(crate) mod ping_ui;
-pub(crate) mod pings;
-pub(crate) mod rez_backlog;
-pub(crate) mod scoreboard;
-pub(crate) mod scoreboard_export;
-pub(crate) mod sets;
-pub(crate) mod sides;
-pub(crate) mod tactical;
-pub(crate) mod tactical_map;
-pub(crate) mod transfer;
-pub(crate) mod ui;
-pub(crate) mod undo;
-pub(crate) mod vehicle;
-pub(crate) mod wire;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
     pub enabled: bool,
+    /// The setup guide opened by itself once; the Overview opens it again.
+    pub guide_seen: bool,
     pub journal: bool,
     #[serde(alias = "hitmarker")]
     pub killmarker: bool,
@@ -213,6 +251,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true,
+            guide_seen: false,
             journal: false,
             killmarker: false,
             rez_backlog: true,
@@ -298,10 +337,7 @@ impl Settings {
     /// The scoreboard's input: a key, or a mouse button with the same
     /// `Mouse:` prefix the ping's key uses.
     pub fn scoreboard_input(&self) -> crate::keybinds::Input {
-        match self.scoreboard_bind.strip_prefix(tactical::MOUSE_KEY_PREFIX) {
-            Some(button) => crate::keybinds::Input::Mouse(button.to_owned()),
-            None => crate::keybinds::Input::Key(self.scoreboard_bind.clone()),
-        }
+        tactical::bound_input(&self.scoreboard_bind)
     }
     /// A medal is announced, shown and listed: its family and its own switch are on.
     pub fn medal_on(&self, award: awards::Award) -> bool {
@@ -364,7 +400,7 @@ impl Settings {
             *name = name
                 .chars()
                 .filter(|c| !c.is_control())
-                .take(32)
+                .take(award_notecard::NAME_LEN)
                 .collect::<String>()
                 .trim()
                 .to_owned();
@@ -421,6 +457,15 @@ impl Event {
         } else {
             Outcome::Observed
         }
+    }
+    /// The resident whose death this is: a creature's is nobody's.
+    pub fn victim(&self) -> Option<Uuid> {
+        (self.kind == Kind::Death && self.target_is_avatar != Some(false) && !self.target.is_nil()).then_some(self.target)
+    }
+    /// Who earns a kill for it: somebody else than the resident who died.
+    pub fn killer(&self) -> Option<Uuid> {
+        let victim = self.victim()?;
+        (self.actor != victim && !self.actor.is_nil()).then_some(self.actor)
     }
     pub fn own_kill(&self, agent: Uuid) -> bool {
         self.kind == Kind::Death && self.outcome(agent) == Outcome::Kill
@@ -591,10 +636,7 @@ impl State {
             if now.saturating_duration_since(at).as_secs_f32() > 6.0 {
                 continue;
             }
-            if let Some(asset) = cfg.announcement_assets.get(award.slot())
-                && let Ok(id) = Uuid::parse_str(asset)
-                && !id.is_nil()
-            {
+            if let Some(id) = cfg.announcement_assets.get(award.slot()).and_then(|asset| asset_id(asset).id()) {
                 self.voice_after = Some(now + std::time::Duration::from_millis(1800));
                 return Some((id, cfg.voice_gain(award)));
             }

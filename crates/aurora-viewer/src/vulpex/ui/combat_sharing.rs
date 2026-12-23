@@ -1,9 +1,12 @@
 //! The Sharing tab of the Combat window: who receives your pings and marker
 //! sets, whom you accept them from, what is on its way and what arrived.
-//! The rules themselves live in `app/bridge.rs`; this page only shows them.
+//! The rules themselves live in `vulpex/app_hooks.rs`; this page only shows them.
 use crate::ui::combat_cards::{badge, columns, gap, muted};
 use crate::{
-    combat::tactical::{Context, Settings, SharingMode},
+    combat::{
+        sets::MarkerSet,
+        tactical::{Context, Settings, SharingMode},
+    },
     theme::Palette,
     ui::widgets,
 };
@@ -51,12 +54,17 @@ fn teammate_ids(cfg: &Settings) -> BTreeSet<Uuid> {
     cfg.recipients.iter().filter(|(_, on)| **on).map(|(id, _)| *id).collect()
 }
 
+/// The friendly residents of our region, the ones a ping can reach.
+pub(crate) fn friendly_here(context: &Context) -> usize {
+    context.friendly.intersection(&context.here).count()
+}
+
 /// How many residents your pings reach; None while the group loads.
 fn ping_reach(cfg: &Settings, context: &Context) -> Option<usize> {
-    match cfg.ping_audience {
-        crate::combat::sides::AUDIENCE => (!context.friendly_loading).then_some(context.friendly.len()),
-        _ => Some(0),
+    if cfg.ping_audience != crate::combat::sides::AUDIENCE {
+        return Some(0);
     }
+    (!context.friendly_loading).then(|| friendly_here(context))
 }
 
 /// How many residents a marker set reaches; None while the group loads.
@@ -65,7 +73,21 @@ fn set_reach(cfg: &Settings, context: &Context) -> Option<usize> {
     if cfg.sides.active_group {
         ids.extend(group_members(context)?.iter().copied());
     }
-    Some(ids.len().saturating_sub(usize::from(cfg.sides.active_group)))
+    ids.retain(|id| *id != context.me && context.here.contains(id) && !cfg.sides.hostile.contains(id));
+    Some(ids.len())
+}
+
+/// Why a set cannot be sent to `reach` residents (None: still loading);
+/// None when it can.
+fn refusal(send_enabled: bool, reach: Option<usize>) -> Option<&'static str> {
+    if !send_enabled {
+        return Some(tr!("sharing-send-off"));
+    }
+    match reach {
+        None => Some(tr!("sharing-group-loading")),
+        Some(0) => Some(tr!("sharing-send-nobody")),
+        Some(_) => None,
+    }
 }
 
 pub(super) fn title(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str, count: Option<usize>) {
@@ -116,7 +138,7 @@ fn summary(cfg: &Settings, context: &Context) -> String {
     if sends && ping_reach(cfg, context).is_none() {
         return tr!("sharing-state-loading").to_owned();
     }
-    let count = context.friendly.len();
+    let count = friendly_here(context);
     if count == 0 {
         return tr!("sharing-state-nobody").to_owned();
     }
@@ -153,7 +175,7 @@ pub(super) fn tile(ui: &mut egui::Ui, p: &Palette, id: Uuid, name: &str) {
 fn who_card(ui: &mut egui::Ui, p: &Palette, context: &Context, goto: &mut Option<usize>) {
     widgets::surface(ui, p, |ui| {
         ui.set_width(ui.available_width());
-        title(ui, p, "heart-handshake", tr!("sharing-who"), Some(context.friendly.len()));
+        title(ui, p, "heart-handshake", tr!("sharing-who"), Some(friendly_here(context)));
         muted(ui, p, tr!("sharing-who-help"));
         ui.add_space(6.0);
         if widgets::action_button(
@@ -188,15 +210,7 @@ fn send_card(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, context: &Conte
             ),
         );
         let reach = set_reach(cfg, context);
-        let reason = if !cfg.send_enabled {
-            Some(tr!("sharing-send-off"))
-        } else if reach == Some(0) {
-            Some(tr!("sharing-send-nobody"))
-        } else if reach.is_none() {
-            Some(tr!("sharing-group-loading"))
-        } else {
-            None
-        };
+        let reason = refusal(cfg.send_enabled, reach);
         let can = reason.is_none() && cfg.available();
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -256,6 +270,19 @@ fn send_card(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, context: &Conte
             ui.add(egui::Label::new(RichText::new(tr!("tactical-share-error")).color(p.warn)).wrap());
         }
     });
+}
+
+/// Adds a received set to this region's, the active one staying active.
+/// False when there is no region to hold it.
+fn keep(cfg: &mut Settings, set: MarkerSet) -> bool {
+    let Some(key) = cfg.current_region.clone() else {
+        return false;
+    };
+    let region = cfg.library.region_mut(&key, &cfg.current_region_name);
+    let active = region.active;
+    region.add_layered(set.name, &set.markers, &set.layers);
+    region.active = active;
+    true
 }
 
 /// True when a received set was kept (the library changed).
@@ -324,14 +351,63 @@ fn inbox_card(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, context: &Cont
         if let Some((index, save)) = remove {
             let set = cfg.session.inbox.previews.remove(index);
             cfg.session.inbox.senders.remove(&set.id);
-            if save && let Some(key) = cfg.current_region.clone() {
-                let region = cfg.library.region_mut(&key, &cfg.current_region_name);
-                let active = region.active;
-                region.add(set.name.clone(), &set.markers);
-                region.active = active;
-                changed = true;
-            }
+            changed |= save && keep(cfg, set);
         }
     });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::{sets::RegionKey, tactical::Layer};
+
+    #[test]
+    fn a_set_reaches_only_those_of_the_region() {
+        let id = Uuid::from_u128;
+        let mut cfg = Settings::default();
+        cfg.sides.active_group = false;
+        for n in [2, 3, 4] {
+            cfg.recipients.insert(id(n), true);
+        }
+        cfg.sides.hostile.insert(id(3));
+        let mut context = Context {
+            me: id(1),
+            ..Context::default()
+        };
+        assert_eq!(set_reach(&cfg, &context), Some(0), "all of them elsewhere");
+        assert_eq!(refusal(true, Some(0)), Some(tr!("sharing-send-nobody")));
+        context.here = [1, 2, 3, 9].map(id).into();
+        assert_eq!(set_reach(&cfg, &context), Some(1));
+        assert_eq!(refusal(true, Some(1)), None);
+        assert_eq!(refusal(false, Some(1)), Some(tr!("sharing-send-off")));
+        assert_eq!(refusal(true, None), Some(tr!("sharing-group-loading")));
+    }
+
+    #[test]
+    fn a_received_set_keeps_its_layers_and_leaves_the_active_set_alone() {
+        let mut cfg = Settings::default();
+        let layer = |name: &str| Layer {
+            name: name.into(),
+            ..Layer::default()
+        };
+        let layers = vec![layer("a"), layer("b"), layer("c"), layer("d")];
+        let received = || MarkerSet {
+            id: Uuid::new_v4(),
+            name: "Attack".into(),
+            markers: Vec::new(),
+            layers: layers.clone(),
+        };
+        assert!(!keep(&mut cfg, received()), "no region to hold it");
+        let key = RegionKey {
+            grid: "grid".into(),
+            region: 1,
+        };
+        cfg.enter_region(key.clone(), "Region");
+        let mine = cfg.library.region_mut(&key, "Region").add("Mine".into(), &[]);
+        assert!(keep(&mut cfg, received()));
+        let region = cfg.library.region(&key).expect("region");
+        assert_eq!(region.active, Some(mine));
+        assert_eq!(region.sets[1].layers, layers);
+    }
 }

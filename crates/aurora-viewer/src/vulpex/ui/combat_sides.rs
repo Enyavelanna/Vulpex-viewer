@@ -4,14 +4,14 @@
 //! resident's stance set by name always overrides their groups. Friendly
 //! residents receive your pings, may send you theirs, and the mini-map
 //! draws every class in its own colour and shape. The rules live in
-//! `combat/sides.rs`; the pings are sent by `app/bridge.rs`.
+//! `combat/sides.rs`; the pings are sent by `vulpex/app_hooks.rs`.
 use crate::ui::{
     combat_cards::{badge, color_row, columns, confirm, gap, muted, switch_row},
     combat_sharing::{tile, title},
 };
 use crate::{
     combat::{
-        sides::{AUDIENCE, Class, Sides, Stance},
+        sides::{AUDIENCE, Class, Sides, Stance, folded},
         tactical::{Context, Nearby, Settings, distance_text},
     },
     theme::Palette,
@@ -91,7 +91,7 @@ fn class_icon_name(class: Class) -> &'static str {
 }
 
 /// The colour a class is drawn in, the user's own setting.
-fn class_colour(cfg: &Settings, class: Class) -> egui::Color32 {
+pub(crate) fn class_colour(cfg: &Settings, class: Class) -> egui::Color32 {
     match class {
         Class::Friendly => crate::combat::color(cfg.sides.friendly_color),
         Class::Hostile => crate::combat::color(cfg.sides.hostile_color),
@@ -100,16 +100,16 @@ fn class_colour(cfg: &Settings, class: Class) -> egui::Color32 {
 }
 
 /// The accessibility name of a class, for the shape's tooltip.
-fn class_tooltip(class: Class) -> String {
+pub(crate) fn class_tooltip(class: Class) -> &'static str {
     match class {
-        Class::Friendly => tr!("sides-class-friendly").to_owned(),
-        Class::Hostile => tr!("sides-class-hostile").to_owned(),
-        Class::Unmarked => tr!("sides-class-unmarked").to_owned(),
+        Class::Friendly => tr!("sides-class-friendly"),
+        Class::Hostile => tr!("sides-class-hostile"),
+        Class::Unmarked => tr!("sides-class-unmarked"),
     }
 }
 
 /// A class shape in its own colour, with its name on hover.
-fn class_icon(ui: &mut egui::Ui, class: Class, colour: egui::Color32, tip: &str) {
+pub(crate) fn class_icon(ui: &mut egui::Ui, class: Class, colour: egui::Color32, tip: &str) {
     if let Some(picture) = crate::ui::icons::global(class_icon_name(class)) {
         ui.add(egui::Image::new((picture.id(), egui::Vec2::splat(14.0))).tint(colour))
             .on_hover_text(tip);
@@ -118,7 +118,7 @@ fn class_icon(ui: &mut egui::Ui, class: Class, colour: egui::Color32, tip: &str)
 
 /// A summary badge with the shape of its class before it.
 fn class_badge(ui: &mut egui::Ui, p: &Palette, cfg: &Settings, class: Class, text: &str) {
-    class_icon(ui, class, class_colour(cfg, class), &class_tooltip(class));
+    class_icon(ui, class, class_colour(cfg, class), class_tooltip(class));
     badge(ui, p, text, class_colour(cfg, class));
 }
 
@@ -261,46 +261,39 @@ fn legend(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings) -> bool {
         ui.add_space(4.0);
         muted(ui, p, tr!("sides-legend-help"));
         ui.add_space(6.0);
-        let friendly = cfg.sides.friendly_color;
-        changed |= legend_row(
-            ui,
-            p,
-            Class::Friendly,
-            "sides-color-friendly",
-            tr!("sides-color-friendly"),
-            friendly,
-            &mut cfg.sides.friendly_color,
-        );
-        let hostile = cfg.sides.hostile_color;
-        changed |= legend_row(
-            ui,
-            p,
-            Class::Hostile,
-            "sides-color-hostile",
-            tr!("sides-color-hostile"),
-            hostile,
-            &mut cfg.sides.hostile_color,
-        );
-        let unmarked = cfg.sides.unmarked_color;
-        changed |= legend_row(
-            ui,
-            p,
-            Class::Unmarked,
-            "sides-color-unmarked",
-            tr!("sides-color-unmarked"),
-            unmarked,
-            &mut cfg.sides.unmarked_color,
-        );
+        let sides = &mut cfg.sides;
+        for (class, id, label, value) in [
+            (
+                Class::Friendly,
+                "sides-color-friendly",
+                tr!("sides-color-friendly"),
+                &mut sides.friendly_color,
+            ),
+            (
+                Class::Hostile,
+                "sides-color-hostile",
+                tr!("sides-color-hostile"),
+                &mut sides.hostile_color,
+            ),
+            (
+                Class::Unmarked,
+                "sides-color-unmarked",
+                tr!("sides-color-unmarked"),
+                &mut sides.unmarked_color,
+            ),
+        ] {
+            changed |= legend_row(ui, p, class, id, label, value);
+        }
     });
     changed
 }
 
 /// One class of the legend: its shape in its colour, its name, and the
 /// colour itself. True when that colour changed.
-fn legend_row(ui: &mut egui::Ui, p: &Palette, class: Class, id: &str, label: &str, colour: [u8; 4], value: &mut [u8; 4]) -> bool {
+fn legend_row(ui: &mut egui::Ui, p: &Palette, class: Class, id: &str, label: &str, value: &mut [u8; 4]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        class_icon(ui, class, crate::combat::color(colour), &class_tooltip(class));
+        class_icon(ui, class, crate::combat::color(*value), class_tooltip(class));
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             changed = color_row(ui, p, id, label, value, false);
@@ -359,7 +352,7 @@ fn group_titles(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, context: &Co
     // The titles folded as the rules fold them, and how many residents wear each.
     let mut around: BTreeMap<String, usize> = BTreeMap::new();
     for n in &context.nearby {
-        let folded = Sides::folded(n.title.as_deref().unwrap_or_default());
+        let folded = folded(n.title.as_deref().unwrap_or_default());
         if folded.is_empty() {
             continue;
         }
@@ -780,7 +773,7 @@ fn resident_row(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, view: &mut V
         }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                class_icon(ui, e.class, class_colour(cfg, e.class), &class_tooltip(e.class));
+                class_icon(ui, e.class, class_colour(cfg, e.class), class_tooltip(e.class));
                 if let Some(color) = custom {
                     ui.label(RichText::new("■").color(crate::combat::color(color)))
                         .on_hover_text(tr!("sides-custom"));
@@ -837,7 +830,7 @@ fn resident_row(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, view: &mut V
 
 /// A row's stance: Hostile when any of its titles is hostile (it wins, as in
 /// the model), else Friendly when any is friendly, else Auto.
-fn row_stance(sides: &crate::combat::sides::Sides, row: &TitleRow) -> Stance {
+fn row_stance(sides: &Sides, row: &TitleRow) -> Stance {
     let mut found = Stance::Auto;
     for title in &row.titles {
         match sides.title_stance(title) {

@@ -6,12 +6,13 @@ use super::Settings;
 use super::awards::Award;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use uuid::Uuid;
 
 /// The longest name a medal can be given.
 pub(crate) const NAME_LEN: usize = 32;
 const FORMAT: &str = "vulpex-awards";
 const VERSION: u8 = 1;
+/// The ready-made set the guide offers, as an exported notecard.
+const DEFAULT: &str = include_str!("default_awards.json");
 
 /// The key of a medal in the notecard.
 fn key(award: Award) -> &'static str {
@@ -88,8 +89,7 @@ pub(crate) fn write(cfg: &Settings) -> Result<String, String> {
 }
 
 fn id_ok(value: &str) -> bool {
-    let value = value.trim();
-    value.is_empty() || Uuid::parse_str(value).is_ok_and(|id| !id.is_nil())
+    super::asset_id(value) != super::AssetId::Wrong
 }
 
 /// The medals a notecard's text holds. The whole text is refused when
@@ -136,9 +136,55 @@ pub(crate) fn apply(cfg: &mut Settings, medals: &[Medal]) {
     }
 }
 
+/// The medals of the ready-made set.
+pub(crate) fn default_set() -> Result<Vec<Medal>, String> {
+    read(DEFAULT)
+}
+
+/// The settings already have the sounds and images of `medals`.
+pub(crate) fn in_use(cfg: &Settings, medals: &[Medal]) -> bool {
+    let has = |list: &[String], slot: usize, id: &str| list.get(slot).is_some_and(|value| value.trim().eq_ignore_ascii_case(id));
+    medals
+        .iter()
+        .all(|m| has(&cfg.announcement_assets, m.award.slot(), &m.sound) && has(&cfg.medal_textures, m.award.slot(), &m.image))
+}
+
+/// The person gave a medal a sound, an image or a name of their own, which
+/// `medals` would replace.
+pub(crate) fn replaces_own(cfg: &Settings, medals: &[Medal]) -> bool {
+    let own = |list: &[String], slot: usize, new: &str| {
+        list.get(slot)
+            .map(|value| value.trim())
+            .is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case(new))
+    };
+    medals.iter().any(|m| {
+        let slot = m.award.slot();
+        own(&cfg.announcement_assets, slot, &m.sound) || own(&cfg.medal_textures, slot, &m.image) || own(&cfg.medal_names, slot, &m.name)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ready_made_set_fills_every_medal() {
+        let medals = default_set().expect("the set is valid");
+        assert_eq!(medals.len(), Award::ALL.len());
+        assert!(medals.iter().all(|m| m.enabled && !m.sound.is_empty() && !m.image.is_empty()));
+        let mut cfg = Settings::default();
+        assert!(!in_use(&cfg, &medals) && !replaces_own(&cfg, &medals), "nothing of one's own yet");
+        apply(&mut cfg, &medals);
+        assert!(in_use(&cfg, &medals) && !replaces_own(&cfg, &medals));
+        cfg.announcement_assets[0] = SOUND.into();
+        assert!(
+            !in_use(&cfg, &medals) && replaces_own(&cfg, &medals),
+            "a sound of one's own is asked about"
+        );
+        let mut named = Settings::default();
+        named.medal_names[3] = "Mine".into();
+        assert!(replaces_own(&named, &medals), "a name too");
+    }
 
     const SOUND: &str = "11111111-2222-3333-4444-555555555555";
     const IMAGE: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";

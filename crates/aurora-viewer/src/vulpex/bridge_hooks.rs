@@ -33,8 +33,9 @@ impl Bridge {
     pub fn take_combat_loss(&mut self) -> u64 {
         self.vulpex.combat.take_loss()
     }
+    /// Forgets the reports and the pings of the session that ended.
     pub fn clear_combat(&mut self) {
-        self.vulpex.combat = Default::default();
+        self.vulpex = Default::default();
     }
 
     /// An owner-say line of the current worn bridge: keep its Combat report

@@ -1,4 +1,4 @@
-//! Aurora's hold gesture and compact, identity-aware ping presentation.
+//! The ping key's hold gesture and the compact, identity-aware look of a ping.
 use super::{
     pings::ShareState,
     tactical::{Ping, Settings, color, kind_name, paint_icon},
@@ -147,7 +147,7 @@ pub(crate) fn active(ui: &mut egui::Ui, p: &Palette, cfg: &mut Settings, identit
 }
 
 /// A ring leaves the aim point visible. Its four sectors use the configured
-/// ping colour for meaning and Aurora palette roles for their surfaces.
+/// ping colour for meaning and the palette's roles for their surfaces.
 pub(crate) fn wheel(ctx: &egui::Context, p: &Palette, cfg: &Settings, center: Pos2, valid: bool) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ping-wheel")));
     let selected = super::tactical::wheel_selection(ctx, center);
@@ -265,7 +265,7 @@ pub(crate) fn target_hint(ctx: &egui::Context, p: &Palette, cfg: &Settings, id: 
         return;
     };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ping-target-hint")));
-    let key = crate::keybinds::Input::Key(cfg.key.clone()).label();
+    let key = cfg.input().label();
     text_shadow(
         &painter,
         at + vec2(0.0, 42.0),

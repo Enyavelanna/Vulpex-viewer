@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-use super::{Event, Kind};
+use super::Event;
 
 /// Rows before the table empties itself, as `awards::Roster` does.
 const CAP: usize = 512;
@@ -83,22 +83,19 @@ impl Table {
     /// the target itself, and only against avatars), the target a death.
     /// Both keep the weapon when the region named one.
     pub(crate) fn record(&mut self, event: &Event) {
-        if event.kind != Kind::Death {
-            return;
-        }
         let weapon = event.weapon.as_ref().map(|w| w.trim()).filter(|w| !w.is_empty()).map(str::to_owned);
         // A creature's death is not a row; a player's death always is,
         // suicide and environment included.
-        if event.target_is_avatar != Some(false) && !event.target.is_nil() {
-            let row = self.row(event.target);
+        if let Some(victim) = event.victim() {
+            let row = self.row(victim);
             row.deaths += 1;
             if weapon.is_some() {
                 row.last_weapon = weapon.clone();
             }
             row.last_seen = Some(Instant::now());
         }
-        if event.target_is_avatar != Some(false) && !event.target.is_nil() && event.actor != event.target && !event.actor.is_nil() {
-            let row = self.row(event.actor);
+        if let Some(killer) = event.killer() {
+            let row = self.row(killer);
             row.kills += 1;
             *row.victims.entry(event.target).or_default() += 1;
             if weapon.is_some() {
@@ -281,6 +278,7 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Kind;
     use super::*;
 
     /// A synthetic resident.

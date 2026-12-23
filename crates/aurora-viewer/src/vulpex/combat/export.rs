@@ -8,6 +8,7 @@
 use super::tactical::{Dash, Marker, Shape};
 use crate::ui::combat_annotate as geom;
 use std::fmt::Write;
+use vulpex_brand::colors::{APRICOT as ACCENT, GRAPHITE as PLATE};
 
 /// What the picture is of.
 pub(crate) struct Sheet<'a> {
@@ -46,7 +47,7 @@ pub(crate) fn file_stem(name: &str) -> String {
 
 /// Black or near-white, whichever reads on `c`.
 fn contrast(c: [u8; 4]) -> &'static str {
-    if super::is_light(c) { "#0b0d12" } else { "#ffffff" }
+    if super::is_light(c) { PLATE } else { "#ffffff" }
 }
 
 struct Frame<'a> {
@@ -283,15 +284,6 @@ fn marker(out: &mut String, f: &Frame, m: &Marker, n: usize) {
     }
 }
 
-/// A round length for the scale bar.
-fn nice_length(max_metres: f64) -> f64 {
-    [5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0]
-        .into_iter()
-        .rev()
-        .find(|v| *v <= max_metres)
-        .unwrap_or(5.0)
-}
-
 /// The sheet as SVG: `markers` back to front.
 pub(crate) fn svg(markers: &[&Marker], sheet: &Sheet) -> String {
     let side = f64::from(sheet.side);
@@ -311,7 +303,7 @@ pub(crate) fn svg(markers: &[&Marker], sheet: &Sheet) -> String {
         marker(&mut out, &f, m, n);
     }
     // the scale and the north
-    let metres = nice_length(sheet.size_m * 0.25);
+    let metres = geom::nice_length(sheet.size_m * 0.25);
     let (bx, by) = (24.0 * u, side - 28.0 * u);
     let len = metres * f.k;
     let _ = write!(
@@ -364,7 +356,7 @@ pub(crate) fn svg(markers: &[&Marker], sheet: &Sheet) -> String {
         let width = (sheet.region.chars().count().max(sheet.set.chars().count()) as f64 * 15.0 * u).clamp(180.0 * u, side * 0.6);
         let _ = write!(
             out,
-            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{width:.2}\" height=\"{:.2}\" rx=\"{:.2}\" fill=\"#0b0d12\" fill-opacity=\"0.72\"/>",
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{width:.2}\" height=\"{:.2}\" rx=\"{:.2}\" fill=\"{PLATE}\" fill-opacity=\"0.72\"/>",
             16.0 * u,
             16.0 * u,
             if sheet.set.is_empty() { 44.0 * u } else { 68.0 * u },
@@ -389,7 +381,7 @@ pub(crate) fn svg(markers: &[&Marker], sheet: &Sheet) -> String {
                 "start",
                 "text-before-edge",
                 15.0 * u,
-                "#c4b5fd",
+                ACCENT,
                 false,
                 sheet.set,
             );
@@ -409,7 +401,7 @@ pub(crate) fn svg(markers: &[&Marker], sheet: &Sheet) -> String {
             let (lx, ly) = (side - width - 16.0 * u, side - height - 16.0 * u);
             let _ = write!(
                 out,
-                "<rect x=\"{lx:.2}\" y=\"{ly:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" rx=\"{:.2}\" fill=\"#0b0d12\" fill-opacity=\"0.72\"/>",
+                "<rect x=\"{lx:.2}\" y=\"{ly:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" rx=\"{:.2}\" fill=\"{PLATE}\" fill-opacity=\"0.72\"/>",
                 6.0 * u
             );
             halo(
@@ -419,7 +411,7 @@ pub(crate) fn svg(markers: &[&Marker], sheet: &Sheet) -> String {
                 "start",
                 "text-before-edge",
                 13.0 * u,
-                "#c4b5fd",
+                ACCENT,
                 true,
                 sheet.legend_heading,
             );
@@ -491,23 +483,16 @@ pub(super) fn render_svg(svg: &str, fonts: &[Vec<u8>], width: u32, height: u32, 
 fn paint(svg: &str, fonts: &[Vec<u8>], system: bool, canvas: &mut resvg::tiny_skia::Pixmap) -> Result<(), String> {
     use resvg::{tiny_skia, usvg};
     let mut options = usvg::Options::default();
-    let mut family = None;
-    {
-        let db = options.fontdb_mut();
-        for face in fonts {
-            db.load_font_data(face.clone());
-        }
-        family = db
-            .faces()
-            .next()
-            .and_then(|f| f.families.first().map(|(name, _)| name.clone()))
-            .or(family);
-        if let Some(name) = &family {
-            db.set_sans_serif_family(name.clone());
-        }
-        if system {
-            db.load_system_fonts();
-        }
+    let db = options.fontdb_mut();
+    for face in fonts {
+        db.load_font_data(face.clone());
+    }
+    let family = db.faces().next().and_then(|f| f.families.first().map(|(name, _)| name.clone()));
+    if let Some(name) = &family {
+        db.set_sans_serif_family(name.clone());
+    }
+    if system {
+        db.load_system_fonts();
     }
     if let Some(name) = family {
         options.font_family = name;
@@ -657,7 +642,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(nice_length(60.0), 50.0);
+        assert_eq!(geom::nice_length(60.0), 50.0);
     }
 
     #[test]

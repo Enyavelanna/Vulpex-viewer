@@ -137,12 +137,22 @@ pub(crate) fn nearby(world: &World) -> Vec<(Uuid, Option<String>)> {
     world.objects.avatars().map(|(_, o)| (o.full_id, o.group_title())).collect()
 }
 
-impl Sides {
-    /// A group title as stored and compared.
-    pub fn folded(title: &str) -> String {
-        folded(title)
-    }
+/// Everyone in our region, ourselves included: those the simulator placed
+/// on its map, then those in sight that map does not have yet.
+pub(crate) fn in_region(world: &World) -> BTreeSet<Uuid> {
+    let Some(region) = world.main_region else {
+        return BTreeSet::new();
+    };
+    let placed = world.coarse.get(&region).into_iter().flatten().map(|(id, _)| *id);
+    let seen = world
+        .objects
+        .avatars()
+        .filter(|(_, o)| o.key.region == region)
+        .map(|(_, o)| o.full_id);
+    placed.chain(seen).filter(|id| !id.is_nil()).collect()
+}
 
+impl Sides {
     /// Brings a settings file within its bounds.
     pub fn sanitize(&mut self) {
         self.groups.remove(&Uuid::nil());

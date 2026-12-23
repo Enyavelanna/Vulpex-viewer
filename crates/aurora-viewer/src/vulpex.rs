@@ -15,7 +15,8 @@
 //! - `staff`: the Vulpex team and the colours of its staff mark.
 //! - `theme`: the default skin colours, in the brand palette.
 //! - `ui`: the Combat and SLMC activity windows and their pages.
-//! - `app_hooks.rs`, `map_export.rs`, `bridge_hooks.rs`, `login_stage.rs` and
+//! - `app_hooks.rs` (with `demo.rs`, the offline demo's Combat scenarios),
+//!   `map_export.rs`, `bridge_hooks.rs`, `login_stage.rs` and
 //!   `minimap_tests.rs` are children of Aurora modules (`app`,
 //!   `world::bridge`, `ui::login::carousel`, `ui::minimap`),
 //!   attached there with `#[path]`, because they reach
